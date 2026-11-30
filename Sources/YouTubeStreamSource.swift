@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import WebKit
 
-final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, WKScriptMessageHandler {
+final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private static let playerOrigin = "https://codefm.app"
     private static let playbackStartTimeout: TimeInterval = 25
     private static let bufferingHangTimeout: TimeInterval = 15
@@ -15,6 +15,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     private let resolveLiveVideo: (URL, @escaping (String?) -> Void) -> Void
 
     private var webView: WKWebView?
+    private var isInitialPlayerLoad = false
     private var playerWindow: NSWindow?
     private var isPlayerReady = false
     private var isIframeAPIReady = false
@@ -126,6 +127,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
 
         let webView = makeWebView(configuration)
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         self.webView = webView
 
         let window = NSWindow(
@@ -142,6 +144,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         window.orderFront(nil)
         playerWindow = window
 
+        isInitialPlayerLoad = true
         webView.loadHTMLString(playerHTML(), baseURL: URL(string: Self.playerOrigin))
         startAPITimer()
     }
@@ -291,10 +294,12 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         evaluatePlayerScript("window.CodeFMPlayer && window.CodeFMPlayer.stop();")
         webView?.stopLoading()
         webView?.navigationDelegate = nil
+        webView?.uiDelegate = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "codeFM")
         playerWindow?.orderOut(nil)
         playerWindow?.contentView = nil
         webView = nil
+        isInitialPlayerLoad = false
         playerWindow = nil
         isPlayerReady = false
         isIframeAPIReady = false
@@ -465,6 +470,38 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     }
 
     // MARK: - WKNavigationDelegate
+
+    static func navigationPolicy(for url: URL?, isMainFrame: Bool, isInitialLoad: Bool) -> WKNavigationActionPolicy {
+        guard let url else { return .cancel }
+        if isMainFrame {
+            // loadHTMLString uses the base URL for its initial document request.
+            let isPlayerDocument = url.absoluteString == playerOrigin || url.absoluteString == playerOrigin + "/"
+            return isInitialLoad && isPlayerDocument ? .allow : .cancel
+        }
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return .cancel }
+        // Only these domains and their subdomains may host player frames.
+        let frameDomains = ["youtube.com", "youtube-nocookie.com", "googlevideo.com"]
+        return frameDomains.contains { host == $0 || host.hasSuffix("." + $0) } ? .allow : .cancel
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        // A nil target is a new-window request, never a player subframe.
+        guard self.webView === webView, let targetFrame = navigationAction.targetFrame else {
+            decisionHandler(.cancel)
+            return
+        }
+        let policy = Self.navigationPolicy(for: navigationAction.request.url,
+                                           isMainFrame: targetFrame.isMainFrame, isInitialLoad: isInitialPlayerLoad)
+        // Consume before allowing any script to execute, not at didFinish.
+        if targetFrame.isMainFrame { isInitialPlayerLoad = false }
+        decisionHandler(policy)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        nil
+    }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard self.webView === webView else { return }
