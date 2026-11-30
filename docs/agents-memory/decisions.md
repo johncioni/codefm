@@ -2,6 +2,19 @@
 
 Newest first. Format and rules: `README.md` in this directory.
 
+## 2026-11-29 The YouTube player refuses recordings and only loads its own page
+
+A video that starts playing but reports `isLive === false` for the station's
+own `video_id` is a failed load (fallback or Offline); a missing or throwing
+`getVideoData` counts as live. The web view loads only `https://codefm.app`
+once per view, and sub-frames only from YouTube and Google hosts. PR #80.
+
+## 2026-11-29 A late cue or stop never ends a newer play request
+
+The player page keeps `playWanted`, which only stop and a real PAUSED clear, so
+the cue from a stop that lands after a new play re-issues play. Swift ignores
+stops tagged `cued` or `command` while a play is requested. PR #80.
+
 ## 2026-11-29 The global hotkey has no default shortcut
 
 Turning the hotkey on with no shortcut opens the recorder (John, 2026-11-29).

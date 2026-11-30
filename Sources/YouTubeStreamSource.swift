@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import WebKit
 
-final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, WKScriptMessageHandler {
+final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private static let playerOrigin = "https://codefm.app"
     private static let playbackStartTimeout: TimeInterval = 25
     private static let bufferingHangTimeout: TimeInterval = 15
@@ -15,6 +15,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     private let resolveLiveVideo: (URL, @escaping (String?) -> Void) -> Void
 
     private var webView: WKWebView?
+    private var isInitialPlayerLoad = false
     private var playerWindow: NSWindow?
     private var isPlayerReady = false
     private var isIframeAPIReady = false
@@ -24,7 +25,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     private var fallbackGate = LiveFallbackGate()
     private var didRebuildAfterProcessExit = false
     private(set) var isPausedByPlayer = false
-    private var playbackTimer: Timer?
+    private(set) var playbackTimer: Timer?
     private var bufferTimer: Timer?
     private(set) var apiTimer: Timer?
     private var isDisposed = false
@@ -126,6 +127,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
 
         let webView = makeWebView(configuration)
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         self.webView = webView
 
         let window = NSWindow(
@@ -142,6 +144,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         window.orderFront(nil)
         playerWindow = window
 
+        isInitialPlayerLoad = true
         webView.loadHTMLString(playerHTML(), baseURL: URL(string: Self.playerOrigin))
         startAPITimer()
     }
@@ -291,10 +294,12 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         evaluatePlayerScript("window.CodeFMPlayer && window.CodeFMPlayer.stop();")
         webView?.stopLoading()
         webView?.navigationDelegate = nil
+        webView?.uiDelegate = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "codeFM")
         playerWindow?.orderOut(nil)
         playerWindow?.contentView = nil
         webView = nil
+        isInitialPlayerLoad = false
         playerWindow = nil
         isPlayerReady = false
         isIframeAPIReady = false
@@ -336,8 +341,13 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
             if shouldPlayWhenReady { playLoadedPlayer() }
         case "state":
             guard let stateName = message["state"] as? String else { return }
+            // A cue or an earlier stop command can finish after a new play request.
+            // Only a genuine player pause should end that request's active state.
+            if stateName == "stopped", isPlayRequested,
+               let reason = message["reason"] as? String, reason == "cued" || reason == "command" { return }
             updateState(named: stateName)
-        case "error", "ended":
+        case "error", "ended", "notLive":
+            guard type != "notLive" || isPlayRequested else { return }
             isPlayerReady = false
             loadFailed = true
             handleLoadFailure()
@@ -393,7 +403,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
             var player = null;
             var isReady = false;
             var isCued = false;
-            var pendingPlay = false;
+            var playWanted = false;
             var targetVolume = 100;
 
             function post(message) {
@@ -408,18 +418,17 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
 
             window.CodeFMPlayer = {
               play: function() {
-                pendingPlay = true;
+                playWanted = true;
                 post({ type: "state", state: "loading" });
                 if (!isReady || !player) { return; }
-                pendingPlay = false;
                 player.setVolume(targetVolume);
                 if (!isCued) { player.cueVideoById(videoId); isCued = true; }
                 player.playVideo();
               },
               stop: function() {
-                pendingPlay = false;
+                playWanted = false;
                 if (isReady && player) { player.stopVideo(); isCued = false; cuePlayer(); }
-                post({ type: "state", state: "stopped" });
+                post({ type: "state", state: "stopped", reason: "command" });
               },
               setVolume: function(percentage) {
                 targetVolume = Math.max(0, Math.min(100, Math.round(percentage)));
@@ -439,17 +448,33 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
                     player.setVolume(targetVolume);
                     isCued = true;
                     post({ type: "ready" });
-                    if (pendingPlay) { window.CodeFMPlayer.play(); }
+                    if (playWanted) { window.CodeFMPlayer.play(); }
                   },
                   onStateChange: function(event) {
                     switch (event.data) {
-                    case YT.PlayerState.PLAYING: post({ type: "state", state: "playing" }); break;
+                    case YT.PlayerState.PLAYING:
+                      let isNotLive = false;
+                      try {
+                        const videoData = player.getVideoData();
+                        isNotLive = videoData && videoData.isLive === false &&
+                          (videoData.video_id == null || videoData.video_id === videoId);
+                      } catch (_) {} // Missing or changed metadata must not take stations offline.
+                      if (isNotLive) {
+                        window.CodeFMPlayer.stop();
+                        post({ type: "notLive" });
+                      } else { post({ type: "state", state: "playing" }); }
+                      break;
                     case YT.PlayerState.BUFFERING: post({ type: "state", state: "loading" }); break;
                     case YT.PlayerState.ENDED: isCued = false; post({ type: "ended" }); break;
-                    case YT.PlayerState.PAUSED: isCued = true; post({ type: "state", state: "stopped" }); break;
+                    case YT.PlayerState.PAUSED:
+                      playWanted = false;
+                      isCued = true;
+                      post({ type: "state", state: "stopped" });
+                      break;
                     case YT.PlayerState.CUED:
                       isCued = true;
-                      if (!pendingPlay) { post({ type: "state", state: "stopped" }); }
+                      if (playWanted) { player.playVideo(); }
+                      else { post({ type: "state", state: "stopped", reason: "cued" }); }
                       break;
                     }
                   },
@@ -465,6 +490,42 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     }
 
     // MARK: - WKNavigationDelegate
+
+    static func navigationPolicy(for url: URL?, isMainFrame: Bool, isInitialLoad: Bool) -> WKNavigationActionPolicy {
+        guard let url else { return .cancel }
+        if isMainFrame {
+            // loadHTMLString uses the base URL for its initial document request.
+            let origin = URL(string: playerOrigin)
+            let isPlayerDocument = url.scheme?.lowercased() == origin?.scheme && url.host?.lowercased() == origin?.host
+            return isInitialLoad && isPlayerDocument ? .allow : .cancel
+        }
+        // YouTube creates local empty frames before navigating to its embed.
+        if url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" { return .allow }
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return .cancel }
+        // Only these domains and their subdomains may host player frames.
+        let frameDomains = ["youtube.com", "youtube-nocookie.com", "googlevideo.com", "google.com", "doubleclick.net"]
+        return frameDomains.contains { host == $0 || host.hasSuffix("." + $0) } ? .allow : .cancel
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(navigationDecision(for: navigationAction.request.url,
+                                           targetIsMainFrame: navigationAction.targetFrame?.isMainFrame, in: webView))
+    }
+
+    func navigationDecision(for url: URL?, targetIsMainFrame: Bool?, in webView: WKWebView) -> WKNavigationActionPolicy {
+        // A nil target is a new-window request, never a player subframe.
+        guard self.webView === webView, let targetIsMainFrame else { return .cancel }
+        let policy = Self.navigationPolicy(for: url, isMainFrame: targetIsMainFrame, isInitialLoad: isInitialPlayerLoad)
+        // Consume before allowing any script to execute, not at didFinish.
+        if targetIsMainFrame { isInitialPlayerLoad = false }
+        return policy
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        nil
+    }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard self.webView === webView else { return }
