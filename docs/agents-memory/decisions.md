@@ -6,7 +6,7 @@ Newest first. Format and rules: `README.md` in this directory.
 
 Turning the hotkey on with no shortcut opens the recorder (John, 2026-11-29).
 Users who had the old unsaved ⌘⇧P enabled keep it, saved. Stored shortcuts keep
-working as stored; only new recordings need ⌘ or ⌃. PR TBD.
+working as stored; only new recordings need ⌘ or ⌃. PR #81.
 
 ## 2026-11-29 Retry dropped playback on reconnect, never after sleep
 
