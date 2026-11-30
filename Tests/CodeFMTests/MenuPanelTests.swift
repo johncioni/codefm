@@ -33,6 +33,95 @@ final class MenuPanelTests: XCTestCase {
         XCTAssertFalse(panel.isVisible)
     }
 
+    func test_panelEscapeIsConsumedAndClosesPanel() throws {
+        let (panel, _) = makePanel()
+        defer { panel.close() }
+        panel.orderFront(nil)
+        let event = try escapeEvent(for: panel)
+        XCTAssertTrue(event.window === panel)
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertNil(panel.handleLocalEvent(event))
+        XCTAssertFalse(panel.isVisible)
+    }
+
+    func test_otherWindowEscapeIsReturnedUnchangedAndLeavesPanelOpen() throws {
+        let (panel, _) = makePanel()
+        let otherWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+                                   styleMask: .titled, backing: .buffered, defer: false)
+        defer {
+            panel.close()
+            otherWindow.orderOut(nil)
+        }
+        otherWindow.orderFront(nil)
+        panel.orderFront(nil)
+        let event = try escapeEvent(for: otherWindow)
+        XCTAssertTrue(event.window === otherWindow)
+        XCTAssertTrue(panel.handleLocalEvent(event) === event)
+        XCTAssertTrue(panel.isVisible)
+    }
+
+    func test_otherWindowMouseDownIsReturnedUnchangedAndClosesPanel() throws {
+        let (panel, _) = makePanel()
+        let otherWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+                                   styleMask: .titled, backing: .buffered, defer: false)
+        defer {
+            panel.close()
+            otherWindow.orderOut(nil)
+        }
+        otherWindow.orderFront(nil)
+        for type: NSEvent.EventType in [.leftMouseDown, .rightMouseDown, .otherMouseDown] {
+            panel.orderFront(nil)
+            let event = try mouseEvent(type, windowNumber: registeredWindowNumber(otherWindow))
+            XCTAssertTrue(event.window === otherWindow)
+            XCTAssertTrue(panel.isVisible)
+            XCTAssertTrue(panel.handleLocalEvent(event) === event)
+            XCTAssertFalse(panel.isVisible)
+        }
+    }
+
+    func test_panelMouseDownIsReturnedUnchangedAndLeavesPanelOpen() throws {
+        let (panel, _) = makePanel()
+        defer { panel.close() }
+        panel.orderFront(nil)
+        let event = try mouseEvent(.leftMouseDown, windowNumber: registeredWindowNumber(panel))
+        XCTAssertTrue(event.window === panel)
+        XCTAssertTrue(panel.handleLocalEvent(event) === event)
+        XCTAssertTrue(panel.isVisible)
+    }
+
+    func test_globalMouseDownExemptsStatusItemButClosesElsewhere() throws {
+        let (panel, _) = makePanel()
+        defer { panel.close() }
+        let statusItemFrame = NSRect(x: 100, y: 200, width: 30, height: 20)
+        let event = try mouseEvent(.rightMouseDown, windowNumber: 0)
+        panel.orderFront(nil)
+        panel.handleGlobalEvent(event, mouseLocation: NSPoint(x: 115, y: 210), statusItemFrame: statusItemFrame)
+        XCTAssertTrue(panel.isVisible)
+        panel.handleGlobalEvent(event, mouseLocation: NSPoint(x: 99, y: 210), statusItemFrame: statusItemFrame)
+        XCTAssertFalse(panel.isVisible)
+    }
+
+    private func escapeEvent(for window: NSWindow) throws -> NSEvent {
+        let windowNumber = try registeredWindowNumber(window)
+        return try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: windowNumber, context: nil,
+            characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53
+        ))
+    }
+
+    private func mouseEvent(_ type: NSEvent.EventType, windowNumber: Int) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(
+            with: type, location: NSPoint(x: 10, y: 10), modifierFlags: [], timestamp: 0,
+            windowNumber: windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+    }
+
+    private func registeredWindowNumber(_ window: NSWindow) throws -> Int {
+        try XCTSkipIf(window.windowNumber <= 0, "WindowServer registration unavailable; run outside the worker sandbox")
+        return window.windowNumber
+    }
+
     private func makePanel() -> (LiquidGlassMenuPanel, PanelStreamSource) {
         _ = NSApplication.shared
         let source = PanelStreamSource()

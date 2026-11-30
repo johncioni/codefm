@@ -416,7 +416,7 @@ final class LiquidGlassMenuPanel: NSPanel {
 
     override func resignKey() {
         super.resignKey()
-        close()
+        if isVisible { close() }
     }
 
     @objc private func applicationDidResignActive(_ notification: Notification) {
@@ -428,31 +428,40 @@ final class LiquidGlassMenuPanel: NSPanel {
         let mouseDownEvents: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         eventMonitorGlobal = NSEvent.addGlobalMonitorForEvents(matching: mouseDownEvents) { [weak self] event in
             guard let self else { return }
-            // Don't close on clicks that land on the status item itself — let the
-            // status item's own click handler toggle the panel.
-            let action = MenuPanelPolicy.action(
-                for: event.type, isPanelWindow: false,
-                isStatusItem: self.statusItemScreenFrame.contains(NSEvent.mouseLocation)
+            self.handleGlobalEvent(
+                event, mouseLocation: NSEvent.mouseLocation, statusItemFrame: self.statusItemScreenFrame
             )
-            if action == .dismiss { self.close() }
         }
         eventMonitorLocal = NSEvent.addLocalMonitorForEvents(matching: mouseDownEvents.union(.keyDown)) { [weak self] event in
             guard let self else { return event }
-            let action = MenuPanelPolicy.action(
-                for: event.type, keyCode: event.type == .keyDown ? event.keyCode : 0,
-                isPanelWindow: event.window === self,
-                isStatusItem: self.statusItemScreenFrame.contains(NSEvent.mouseLocation)
-            )
-            switch action {
-            case .passThrough:
-                return event
-            case .dismiss:
-                self.close()
-                return event
-            case .dismissAndConsume:
-                self.close()
-                return nil
-            }
+            return self.handleLocalEvent(event)
+        }
+    }
+
+    func handleGlobalEvent(_ event: NSEvent, mouseLocation: NSPoint, statusItemFrame: NSRect) {
+        // The status item's own click handler toggles the panel.
+        let action = MenuPanelPolicy.action(
+            for: event.type, isPanelWindow: false,
+            isStatusItem: statusItemFrame.contains(mouseLocation)
+        )
+        if action == .dismiss { close() }
+    }
+
+    func handleLocalEvent(_ event: NSEvent) -> NSEvent? {
+        let action = MenuPanelPolicy.action(
+            for: event.type, keyCode: event.type == .keyDown ? event.keyCode : 0,
+            isPanelWindow: event.window === self,
+            isStatusItem: statusItemScreenFrame.contains(NSEvent.mouseLocation)
+        )
+        switch action {
+        case .passThrough:
+            return event
+        case .dismiss:
+            close()
+            return event
+        case .dismissAndConsume:
+            close()
+            return nil
         }
     }
 
