@@ -249,3 +249,57 @@ extension StreamCatalog {
         }
     }
 }
+
+/// App-lifetime refresh triggers. Created on main immediately before the launch fetch;
+/// every attempt (including a failed one) shares the same fifteen-minute limit.
+final class CatalogRefreshScheduler {
+    typealias Refresh = (@escaping (StreamCatalog?) -> Void) -> Void
+
+    private let notificationCenter: NotificationCenter
+    private let now: () -> Date
+    private let refresh: Refresh
+    private let onUpdate: (StreamCatalog) -> Void
+    private var lastAttempt: Date
+    private var isRefreshing = false
+    private var observers: [NSObjectProtocol] = []
+    private(set) var timer: Timer?
+
+    init(notificationCenter: NotificationCenter = .default, now: @escaping () -> Date = Date.init,
+         refresh: @escaping Refresh = { StreamCatalog.refreshRemoteInBackground($0) },
+         onUpdate: @escaping (StreamCatalog) -> Void) {
+        self.notificationCenter = notificationCenter
+        self.now = now
+        self.refresh = refresh
+        self.onUpdate = onUpdate
+        self.lastAttempt = now()
+        observers = [.codeFMNetworkCameBack, .codeFMDidWake].map { name in
+            notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.refreshIfNeeded()
+            }
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 6 * 60 * 60, repeats: true) { [weak self] _ in
+            self?.refreshIfNeeded()
+        }
+    }
+
+    deinit {
+        timer?.invalidate()
+        observers.forEach { notificationCenter.removeObserver($0) }
+    }
+
+    func stationWentOffline() {
+        refreshIfNeeded()
+    }
+
+    private func refreshIfNeeded() {
+        let date = now()
+        guard !isRefreshing, date.timeIntervalSince(lastAttempt) >= 15 * 60 else { return }
+        lastAttempt = date
+        isRefreshing = true
+        refresh { [weak self] catalog in
+            guard let self else { return }
+            self.isRefreshing = false
+            if let catalog { self.onUpdate(catalog) }
+        }
+    }
+}

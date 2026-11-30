@@ -88,7 +88,7 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
 
     private func isPlaylistURL(_ url: URL) -> Bool {
         let path = url.path.lowercased()
-        return path.hasSuffix(".pls") || path.hasSuffix(".m3u") || path.hasSuffix(".m3u8")
+        return path.hasSuffix(".pls") || path.hasSuffix(".m3u")
     }
 
     private func resolveAndPlay() {
@@ -211,7 +211,7 @@ enum PLSParser {
                 let s = line.trimmingCharacters(in: .whitespaces)
                 if let range = s.range(of: "^File\\d+=", options: .regularExpression) {
                     let urlString = String(s[range.upperBound...])
-                    if let url = URL(string: urlString), url.scheme?.hasPrefix("http") == true {
+                    if let url = URL(string: urlString), url.scheme?.lowercased() == "https", url.host?.isEmpty == false {
                         return url
                     }
                 }
@@ -221,7 +221,7 @@ enum PLSParser {
         for line in lines {
             let s = line.trimmingCharacters(in: .whitespaces)
             if s.isEmpty || s.hasPrefix("#") { continue }
-            if let url = URL(string: s), url.scheme?.hasPrefix("http") == true {
+            if let url = URL(string: s), url.scheme?.lowercased() == "https", url.host?.isEmpty == false {
                 return url
             }
         }

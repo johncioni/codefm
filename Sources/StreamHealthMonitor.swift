@@ -37,11 +37,15 @@ final class StreamHealthMonitor {
     typealias RequestCompletion = (Data?, URLResponse?, Error?) -> Void
     typealias RequestLoader = (URLRequest, @escaping RequestCompletion) -> Void
     private let loadRequest: RequestLoader
+    private let loadDirectRequest: RequestLoader
 
-    init(notificationCenter: NotificationCenter = .default, loadRequest: @escaping RequestLoader = { request, completion in
-        URLSession.shared.dataTask(with: request, completionHandler: completion).resume()
-    }) {
-        self.loadRequest = loadRequest
+    init(notificationCenter: NotificationCenter = .default, loadRequest: RequestLoader? = nil) {
+        self.loadRequest = loadRequest ?? { request, completion in
+            URLSession.shared.dataTask(with: request, completionHandler: completion).resume()
+        }
+        self.loadDirectRequest = loadRequest ?? { request, completion in
+            BoundedAudioProbe.load(request, completion: completion)
+        }
         self.notificationCenter = notificationCenter
         recoveryObservers = [.codeFMNetworkCameBack, .codeFMDidWake].map { name in
             notificationCenter.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
@@ -199,6 +203,13 @@ final class StreamHealthMonitor {
         request.timeoutInterval = 8
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         loadRequest(request) { data, response, error in
+            // Consent and bot-check pages can be HTTP 200 without any player data.
+            if error == nil, (response as? HTTPURLResponse)?.statusCode == 200,
+               let data, let html = String(data: data, encoding: .utf8),
+               !html.contains("ytInitialPlayerResponse"), !html.contains("playabilityStatus") {
+                completion(.noAnswer)
+                return
+            }
             completion(ProbeResult.classify(data: data, response: response, error: error, predicate: predicate))
         }
     }
@@ -207,8 +218,8 @@ final class StreamHealthMonitor {
         var request = URLRequest(url: url)
         request.timeoutInterval = 5
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        loadRequest(request) { [weak self] data, response, error in
-            let result = ProbeResult.classify(data: data, response: response, error: error) { $0.contains("File1=") }
+        loadDirectRequest(request) { [weak self] data, response, error in
+            let result = ProbeResult.classifyDirectAudio(data: data, response: response, error: error)
             self?.applyResult(stream, startedAt: startedAt, result: result)
         }
     }
@@ -298,5 +309,83 @@ enum ProbeResult: Equatable {
         if self == .live || fallback == .live { return .live }
         if self == .notLive && fallback == .notLive { return .notLive }
         return .noAnswer
+    }
+}
+
+/// Reads only enough to establish health, even when the endpoint streams forever.
+/// URLSession serializes delegate callbacks; invalidation releases its delegate.
+final class BoundedAudioProbe: NSObject, URLSessionDataDelegate {
+    private static let bodyLimit = 64 * 1024
+    private var body = Data()
+    private var response: URLResponse?
+    private var completion: StreamHealthMonitor.RequestCompletion?
+
+    private init(completion: @escaping StreamHealthMonitor.RequestCompletion) {
+        self.completion = completion
+    }
+
+    static func load(_ request: URLRequest, configuration: URLSessionConfiguration = .ephemeral,
+                     completion: @escaping StreamHealthMonitor.RequestCompletion) {
+        configuration.timeoutIntervalForResource = 5
+        let delegate = BoundedAudioProbe(completion: completion)
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        session.dataTask(with: request).resume()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        self.response = response
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              !ProbeResult.hasAudioHeaders(http) else {
+            completionHandler(.cancel)
+            finish(session)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard completion != nil else { return }
+        body.append(data.prefix(Self.bodyLimit - body.count))
+        if let text = String(data: body, encoding: .utf8), ProbeResult.hasPlaylistBody(text) {
+            finish(session)
+        } else if body.count == Self.bodyLimit {
+            // A truncated unrecognized body is not a definite negative answer.
+            finish(session, error: URLError(.dataLengthExceedsMaximum))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        finish(session, error: error)
+    }
+
+    private func finish(_ session: URLSession, error: Error? = nil) {
+        guard let done = completion else { return }
+        completion = nil
+        session.invalidateAndCancel()
+        done(body, response, error)
+    }
+}
+
+extension ProbeResult {
+    static func hasAudioHeaders(_ response: HTTPURLResponse) -> Bool {
+        let mime = response.mimeType?.lowercased() ?? ""
+        // These audio/* types describe playlists, not an audio response.
+        let playlists = ["audio/x-scpls", "audio/scpls", "audio/mpegurl", "audio/x-mpegurl"]
+        return (mime.hasPrefix("audio/") && !playlists.contains(mime))
+            || mime == "application/ogg"
+            || response.allHeaderFields.keys.contains { String(describing: $0).lowercased().hasPrefix("icy-") }
+    }
+
+    static func hasPlaylistBody(_ body: String) -> Bool {
+        body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U")
+            || PLSParser.firstStreamURL(in: body) != nil
+    }
+
+    static func classifyDirectAudio(data: Data?, response: URLResponse?, error: Error?) -> ProbeResult {
+        if error == nil, let http = response as? HTTPURLResponse, http.statusCode == 200, hasAudioHeaders(http) {
+            return .live
+        }
+        return classify(data: data, response: response, error: error, predicate: hasPlaylistBody)
     }
 }

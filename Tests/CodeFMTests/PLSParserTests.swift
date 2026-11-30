@@ -27,6 +27,13 @@ final class PLSParserTests: XCTestCase {
         XCTAssertEqual(url, URL(string: "https://example.com/stream.mp3"))
     }
 
+    func test_rejectsInsecureAndMalformedStreamURLs() {
+        for body in ["http://example.com/live", "[playlist]\nFile1=http://example.com/live",
+                     "httpsish://example.com/live", "https:/missing-host"] {
+            XCTAssertNil(PLSParser.firstStreamURL(in: body), body)
+        }
+    }
+
     func test_returnsNilForGarbage() {
         XCTAssertNil(PLSParser.firstStreamURL(in: "nope, this is not a playlist"))
     }

@@ -1,6 +1,7 @@
 import AppKit
 
 final class StatusBarController: NSObject {
+    var onStationOffline: (() -> Void)?
     private let statusItem: NSStatusItem
     private let streamPlayer: StreamPlayer
     private var catalog: StreamCatalog
@@ -29,6 +30,7 @@ final class StatusBarController: NSObject {
             switch state {
             case .offline:
                 StreamHealthMonitor.shared.markUnavailable(streamPlayer.currentStream.id)
+                self.onStationOffline?()
             case .playing:
                 self.isLaunchStreamProvisional = false
                 StreamHealthMonitor.shared.markAvailable(streamPlayer.currentStream.id)

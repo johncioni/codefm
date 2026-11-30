@@ -198,7 +198,9 @@ extension StreamCatalogTests {
                 XCTAssertEqual(channelURL.scheme?.lowercased(), "https")
             case let .directAudio(url):
                 XCTAssertEqual(url.scheme?.lowercased(), "https")
-                XCTAssertEqual(url.pathExtension, "pls")
+                // PLS, M3U, HLS and plain HTTPS audio endpoints are supported.
+                // Extensions cannot distinguish extensionless Icecast streams.
+                XCTAssertFalse(url.host?.isEmpty ?? true)
             }
         }
     }
