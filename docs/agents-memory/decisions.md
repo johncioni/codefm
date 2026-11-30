@@ -4,10 +4,10 @@ Newest first. Format and rules: `README.md` in this directory.
 
 ## 2026-11-29 Retry dropped playback on reconnect, never after sleep
 
-Retry a dropped station only when the network returns while the Mac is awake
-and the play request is kept. Sleep ends the play request, so wake only
-re-checks availability and never resumes audio (John, 2026-11-29).
-PR TBD.
+`StreamPlayer`'s reconnect retry is the one deliberate start from Offline,
+an exception to the 2026-10-08 rule requiring an active attempt. It requires
+an awake Mac and `wantsPlayback`. Sleep ends the request; wake never resumes
+audio (John, 2026-11-29). PR TBD.
 
 ## 2026-11-29 Station health changes only on a definite server answer
 

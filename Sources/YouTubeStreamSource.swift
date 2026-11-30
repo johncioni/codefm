@@ -188,6 +188,8 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
             resolveLiveVideo(channelLiveUrl) { [weak self] newId in
                 guard let self, self.fallbackGate.complete(token: token) else { return }
                 switch LiveLookupAction.decide(resolvedId: newId, currentId: self.videoId, isPlayRequested: self.isPlayRequested, state: self.state) {
+                case .ignore:
+                    return
                 case .goOffline:
                     self.goOffline()
                 case let .reload(resolvedId, autoplay):
@@ -569,12 +571,15 @@ enum ProcessExitAction: Equatable {
 /// What a channel lookup's result means for the player. A new live video
 /// plays only during an active play attempt (requested, and loading or
 /// playing); otherwise the view reloads silently, as a prefetch does.
+/// A missing or unchanged result ends only an active attempt.
 enum LiveLookupAction: Equatable {
-    case goOffline
+    case ignore, goOffline
     case reload(videoId: String, autoplay: Bool)
 
     static func decide(resolvedId: String?, currentId: String, isPlayRequested: Bool, state: PlayerState) -> LiveLookupAction {
-        guard let resolvedId, resolvedId != currentId else { return .goOffline }
+        guard let resolvedId, resolvedId != currentId else {
+            return isPlayRequested && (state == .loading || state == .playing) ? .goOffline : .ignore
+        }
         return .reload(videoId: resolvedId, autoplay: isPlayRequested && (state == .loading || state == .playing))
     }
 }

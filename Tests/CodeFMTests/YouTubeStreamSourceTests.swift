@@ -174,6 +174,36 @@ final class YouTubeStreamSourceTests: XCTestCase {
     }
 
     @MainActor
+    func test_lookupFailureAfterStopLeavesStoppedWithoutPublishingHealthChange() async {
+        for resolvedId: String? in [nil, "abcdefghijk"] {
+            for wasPlaying in [false, true] {
+                var completion: ((String?) -> Void)?
+                var views: [SilentWebView] = []
+                let source = makeSource(liveFallback: true, resolver: { _, callback in completion = callback }) { views.append($0) }
+                defer { source.dispose() }
+                source.play()
+                if wasPlaying {
+                    source.handlePlayerMessage(["type": "ready"], from: views[0])
+                    source.handlePlayerMessage(["type": "state", "state": "playing"], from: views[0])
+                    source.bufferingTimedOut()
+                } else {
+                    source.playbackTimedOut()
+                }
+                XCTAssertNotNil(completion)
+                source.stop()
+                var states: [PlayerState] = []
+                source.onStateChange = { states.append($0) }
+                completion?(resolvedId)
+                XCTAssertEqual(source.state, .stopped)
+                XCTAssertEqual(states, [])
+                XCTAssertEqual(views.count, 1)
+                XCTAssertNotNil(views[0].window)
+                XCTAssertEqual(views[0].stopLoadingCount, 0)
+            }
+        }
+    }
+
+    @MainActor
     func test_lookupReloadsWithAutoplayOnlyWhileAttemptIsActive() async {
         for stopBeforeResolution in [false, true] {
             var completion: ((String?) -> Void)?
