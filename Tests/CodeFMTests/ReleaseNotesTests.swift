@@ -28,6 +28,10 @@ final class ReleaseNotesTests: XCTestCase {
         let readme = try readmeReleases()
         var sharedCount = 0
         for release in WhatsNewWindow.releases {
+            XCTAssertTrue(
+                readme.contains { $0.version == release.version },
+                "What's New release \(release.version) must have a README changelog entry"
+            )
             for entry in readme where entry.version == release.version {
                 // README uses YYYY-MM-DD; the window displays M/d/yy.
                 let parts = entry.date.split(separator: "-")
