@@ -14,7 +14,6 @@ once per view, and sub-frames only from YouTube and Google hosts. PR #80.
 The player page keeps `playWanted`, which only stop and a real PAUSED clear, so
 the cue from a stop that lands after a new play re-issues play. Swift ignores
 stops tagged `cued` or `command` while a play is requested. PR #80.
-||||||| 4656550
 
 ## 2026-11-29 Which catalog refreshes may start an Offline station
 
