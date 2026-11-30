@@ -45,7 +45,7 @@ final class LiquidGlassMenuPanel: NSPanel {
 
     var onShowAbout: (() -> Void)?
     var onShowWhatsNew: (() -> Void)?
-    var onConfigureHotkey: (() -> Void)?
+    var onConfigureHotkey: ((Bool) -> Void)?  // true only for the enable toggle's first recording
     var onHotkeyEnabledChanged: (() -> Void)?
 
     // Panel geometry
@@ -218,6 +218,12 @@ final class LiquidGlassMenuPanel: NSPanel {
         }
 
         enableHotkeyToggle.onToggle = { [weak self] _ in
+            if !Settings.shared.globalHotkeyEnabled, Settings.shared.hotkey == nil {
+                self?.enableHotkeyToggle.isOn = false
+                self?.close()
+                self?.onConfigureHotkey?(true)
+                return
+            }
             Settings.shared.globalHotkeyEnabled.toggle()
             self?.onHotkeyEnabledChanged?()
             // Re-sync the pill from settings in case the controller failed to
@@ -227,7 +233,7 @@ final class LiquidGlassMenuPanel: NSPanel {
 
         configureHotkeyRow.onClick = { [weak self] in
             self?.close()
-            self?.onConfigureHotkey?()
+            self?.onConfigureHotkey?(false)
         }
 
         aboutRow.onClick = { [weak self] in
@@ -255,9 +261,7 @@ final class LiquidGlassMenuPanel: NSPanel {
         startAtLoginToggle.isOn = LoginItemManager.shared.isEnabled
         enableHotkeyToggle.isOn = Settings.shared.globalHotkeyEnabled
 
-        let mods = Settings.shared.hotkeyModifiers
-        let key = Settings.shared.hotkeyKeyCode
-        let desc = HotkeyManager.modifierFlagsDescription(for: mods) + HotkeyManager.keyCodeDescription(for: key)
+        let desc = Settings.shared.hotkey?.displayName ?? "Not set"
         configureHotkeyRow.setTrail(.keyHint(desc))
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"

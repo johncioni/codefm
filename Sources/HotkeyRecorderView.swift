@@ -3,17 +3,16 @@ import Carbon
 
 /// Compact key-capture widget for the Settings window's General section.
 /// Click the button → it becomes first responder; the next modified key combo is
-/// written to `Settings.shared.hotkeyKeyCode/hotkeyModifiers` and a
-/// `.codeFMHotkeyConfigChanged` notification is posted.
+/// written to `Settings.hotkey`. The owning window suspends registration for
+/// the recording session and restores it when recording ends.
 final class HotkeyRecorderView: NSView {
     private let label = NSTextField(labelWithString: "Global Hotkey:")
     private let shortcutButton = NSButton()
-    private var isRecording = false
+    private(set) var isRecording = false
+    private var enableAfterRecording = false
     private let settings: Settings
-
-    var isEnabled: Bool = true {
-        didSet { shortcutButton.isEnabled = isEnabled }
-    }
+    var onRecordingBegan: (() -> Void)?
+    var onRecordingEnded: ((Bool) -> Void)?
 
     init(settings: Settings) {
         self.settings = settings
@@ -46,24 +45,45 @@ final class HotkeyRecorderView: NSView {
         )
     }
 
-    private func refreshTitle() {
+    func refreshTitle() {
         if isRecording {
             shortcutButton.title = "Type shortcut..."
         } else {
-            let mods = settings.hotkeyModifiers
-            let key = settings.hotkeyKeyCode
-            shortcutButton.title = HotkeyManager.modifierFlagsDescription(for: mods)
-                + HotkeyManager.keyCodeDescription(for: key)
+            shortcutButton.title = settings.hotkey?.displayName ?? "Record shortcut..."
         }
     }
 
     @objc private func shortcutButtonClicked() {
+        beginRecording()
+    }
+
+    func beginRecording(enablingHotkey: Bool = false) {
+        guard !isRecording else { return }
+        enableAfterRecording = enablingHotkey
         isRecording = true
+        onRecordingBegan?()
         refreshTitle()
-        window?.makeFirstResponder(self)
+        if let window, !window.makeFirstResponder(self) { cancelRecording() }
+    }
+
+    func cancelRecording() {
+        guard isRecording else { return }
+        isRecording = false
+        enableAfterRecording = false
+        refreshTitle()
+        onRecordingEnded?(false)
     }
 
     override var acceptsFirstResponder: Bool { true }
+
+    override func resignFirstResponder() -> Bool {
+        cancelRecording()
+        return super.resignFirstResponder()
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        cancelRecording()
+    }
 
     override func keyDown(with event: NSEvent) {
         guard isRecording else {
@@ -71,24 +91,23 @@ final class HotkeyRecorderView: NSView {
             return
         }
 
+        if event.keyCode == 53 {
+            cancelRecording()
+            return
+        }
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        guard !modifiers.intersection([.command, .option, .control, .shift]).isEmpty else {
+        let carbonMods = HotkeyManager.carbonModifiers(from: modifiers)
+        guard HotkeyManager.isValidModifiers(carbonMods) else {
             NSSound.beep()
             return
         }
 
-        let carbonMods = HotkeyManager.carbonModifiers(from: modifiers)
         let keyCode = UInt32(event.keyCode)
-
-        settings.hotkeyKeyCode = keyCode
-        settings.hotkeyModifiers = carbonMods
-
+        let enable = enableAfterRecording
         isRecording = false
+        enableAfterRecording = false
+        settings.hotkey = HotkeyShortcut(keyCode: keyCode, modifiers: carbonMods)
         refreshTitle()
-        NotificationCenter.default.post(name: .codeFMHotkeyConfigChanged, object: nil)
+        onRecordingEnded?(enable)
     }
-}
-
-extension Notification.Name {
-    static let codeFMHotkeyConfigChanged = Notification.Name("CodeFMHotkeyConfigChanged")
 }
