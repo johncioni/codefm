@@ -25,7 +25,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     private var fallbackGate = LiveFallbackGate()
     private var didRebuildAfterProcessExit = false
     private(set) var isPausedByPlayer = false
-    private var playbackTimer: Timer?
+    private(set) var playbackTimer: Timer?
     private var bufferTimer: Timer?
     private(set) var apiTimer: Timer?
     private var isDisposed = false
@@ -347,10 +347,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
                let reason = message["reason"] as? String, reason == "cued" || reason == "command" { return }
             updateState(named: stateName)
         case "error", "ended", "notLive":
-            if type == "notLive" {
-                // Silence the recording while the channel lookup is in flight.
-                evaluatePlayerScript("window.CodeFMPlayer && window.CodeFMPlayer.stop();")
-            }
+            guard type != "notLive" || isPlayRequested else { return }
             isPlayerReady = false
             loadFailed = true
             handleLoadFailure()
@@ -456,9 +453,16 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
                   onStateChange: function(event) {
                     switch (event.data) {
                     case YT.PlayerState.PLAYING:
-                      const videoData = player.getVideoData();
-                      if (videoData && videoData.isLive === false) { post({ type: "notLive" }); }
-                      else { post({ type: "state", state: "playing" }); }
+                      let isNotLive = false;
+                      try {
+                        const videoData = player.getVideoData();
+                        isNotLive = videoData && videoData.isLive === false &&
+                          (videoData.video_id == null || videoData.video_id === videoId);
+                      } catch (_) {} // Missing or changed metadata must not take stations offline.
+                      if (isNotLive) {
+                        window.CodeFMPlayer.stop();
+                        post({ type: "notLive" });
+                      } else { post({ type: "state", state: "playing" }); }
                       break;
                     case YT.PlayerState.BUFFERING: post({ type: "state", state: "loading" }); break;
                     case YT.PlayerState.ENDED: isCued = false; post({ type: "ended" }); break;
@@ -491,14 +495,15 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         guard let url else { return .cancel }
         if isMainFrame {
             // loadHTMLString uses the base URL for its initial document request.
-            let isPlayerDocument = url.absoluteString == playerOrigin || url.absoluteString == playerOrigin + "/"
+            let origin = URL(string: playerOrigin)
+            let isPlayerDocument = url.scheme?.lowercased() == origin?.scheme && url.host?.lowercased() == origin?.host
             return isInitialLoad && isPlayerDocument ? .allow : .cancel
         }
         // YouTube creates local empty frames before navigating to its embed.
         if url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" { return .allow }
         guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return .cancel }
         // Only these domains and their subdomains may host player frames.
-        let frameDomains = ["youtube.com", "youtube-nocookie.com", "googlevideo.com"]
+        let frameDomains = ["youtube.com", "youtube-nocookie.com", "googlevideo.com", "google.com", "doubleclick.net"]
         return frameDomains.contains { host == $0 || host.hasSuffix("." + $0) } ? .allow : .cancel
     }
 

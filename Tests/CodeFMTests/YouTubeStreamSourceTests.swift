@@ -17,12 +17,10 @@ final class YouTubeStreamSourceTests: XCTestCase {
         XCTAssertEqual(source.state, .offline)
         XCTAssertEqual(states, [.loading, .offline])
         XCTAssertNil(views[0].window)
-        source.handlePlayerMessage(["type": "state", "state": "playing"], from: views[0])
-        XCTAssertEqual(states, [.loading, .offline])
     }
 
     @MainActor
-    func test_notLiveStopsArchiveAndUsesChannelFallback() async {
+    func test_notLiveUsesChannelFallbackWithoutSendingAnotherStop() async {
         for resolvedId: String? in [nil, "newvideo123"] {
             var views: [SilentWebView] = []
             var completion: ((String?) -> Void)?
@@ -36,9 +34,10 @@ final class YouTubeStreamSourceTests: XCTestCase {
             source.onStateChange = { states.append($0) }
             source.play()
             source.handlePlayerMessage(["type": "ready"], from: views[0])
+            let scriptsBeforeReport = views[0].scripts
             source.handlePlayerMessage(["type": "notLive"], from: views[0])
             XCTAssertEqual(lookups, 1)
-            XCTAssertEqual(views[0].scripts.last, "window.CodeFMPlayer && window.CodeFMPlayer.stop();")
+            XCTAssertEqual(views[0].scripts, scriptsBeforeReport)
             source.handlePlayerMessage(["type": "state", "state": "stopped", "reason": "command"], from: views[0])
             source.handlePlayerMessage(["type": "state", "state": "stopped", "reason": "cued"], from: views[0])
             XCTAssertEqual(states, [.loading])
@@ -53,6 +52,36 @@ final class YouTubeStreamSourceTests: XCTestCase {
                 XCTAssertEqual(states, [.loading, .playing])
             } else {
                 XCTAssertEqual(states, [.loading, .offline])
+            }
+        }
+    }
+
+    @MainActor
+    func test_notLiveWithoutPlayRequestPreservesStoppedWithoutLookup() async {
+        for liveFallback in [false, true] {
+            for stopAfterPlay in [false, true] {
+                var views: [SilentWebView] = []
+                var lookups = 0
+                let source = makeSource(liveFallback: liveFallback, resolver: { _, _ in lookups += 1 }) { views.append($0) }
+                defer { source.dispose() }
+                source.prefetch()
+                source.handlePlayerMessage(["type": "ready"], from: views[0])
+                if stopAfterPlay {
+                    source.play()
+                    source.stop()
+                }
+                var states: [PlayerState] = []
+                source.onStateChange = { states.append($0) }
+                let scriptsBeforeReport = views[0].scripts
+                source.handlePlayerMessage(["type": "notLive"], from: views[0])
+                XCTAssertEqual(source.state, .stopped)
+                XCTAssertEqual(states, [])
+                XCTAssertEqual(lookups, 0)
+                XCTAssertEqual(views[0].scripts, scriptsBeforeReport)
+                XCTAssertNotNil(views[0].window)
+                source.play()
+                XCTAssertEqual(views.count, 1)
+                XCTAssertEqual(source.state, .loading)
             }
         }
     }
@@ -86,14 +115,21 @@ final class YouTubeStreamSourceTests: XCTestCase {
     }
 
     @MainActor
-    func test_cuedStopDoesNotPreventPlaybackTimeout() async {
+    func test_cuedStopDoesNotPreventPlaybackTimeout() async throws {
         var views: [SilentWebView] = []
         let source = makeSource { views.append($0) }
         defer { source.dispose() }
         source.play()
-        source.handlePlayerMessage(["type": "state", "state": "stopped", "reason": "cued"], from: views[0])
-        source.playbackTimedOut()
+        let deadline = try XCTUnwrap(source.playbackTimer)
+        for reason in ["cued", "command"] {
+            source.handlePlayerMessage(["type": "state", "state": "stopped", "reason": reason], from: views[0])
+            XCTAssertTrue(source.playbackTimer === deadline)
+            XCTAssertTrue(deadline.isValid)
+        }
+        deadline.fire()
         XCTAssertEqual(source.state, .offline)
+        XCTAssertNil(source.playbackTimer)
+        XCTAssertFalse(deadline.isValid)
     }
 
     @MainActor

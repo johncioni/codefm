@@ -4,10 +4,22 @@ import XCTest
 
 final class YouTubeNavigationPolicyTests: XCTestCase {
     func test_initialPlayerDocumentIsAllowedOnlyForInitialMainFrameLoad() {
-        for url in ["https://codefm.app", "https://codefm.app/"] {
+        for url in ["https://codefm.app", "https://codefm.app/", "https://codefm.app/player/",
+                    "https://codefm.app/?other", "https://codefm.app/#other"] {
             XCTAssertEqual(policy(url, mainFrame: true, initialLoad: true), .allow)
             XCTAssertEqual(policy(url, mainFrame: true), .cancel)
             XCTAssertEqual(policy(url), .cancel)
+        }
+    }
+
+    func test_googleAndAdDomainsAreAllowedOnlyInHTTPSSubframes() {
+        for host in ["google.com", "consent.google.com", "accounts.google.com", "doubleclick.net", "googleads.g.doubleclick.net"] {
+            let url = "https://" + host + "/frame"
+            XCTAssertEqual(policy(url), .allow, url)
+            XCTAssertEqual(policy("http://" + host + "/frame"), .cancel)
+            for initialLoad in [false, true] {
+                XCTAssertEqual(policy(url, mainFrame: true, initialLoad: initialLoad), .cancel)
+            }
         }
     }
 
@@ -20,7 +32,8 @@ final class YouTubeNavigationPolicyTests: XCTestCase {
     }
 
     func test_offListSubframesAndLookalikeHostsAreCancelled() {
-        for url in ["https://example.com/", "https://google.com/", "https://notyoutube.com/",
+        for url in ["https://example.com/", "https://notgoogle.com/", "https://notyoutube.com/",
+                    "https://google.com.example.com/", "https://notdoubleclick.net/", "https://doubleclick.net.example.com/",
                     "https://youtube.com.example.com/", "https://notgooglevideo.com/",
                     "https://www.youtube.com@example.com/", "https://codefm.app/player"] {
             XCTAssertEqual(policy(url), .cancel, url)
@@ -29,7 +42,7 @@ final class YouTubeNavigationPolicyTests: XCTestCase {
 
     func test_otherMainFrameNavigationsAreCancelledEvenBeforeInitialLoad() {
         for url in ["https://youtube.com/", "https://www.youtube.com/embed/abcdefghijk", "https://example.com/",
-                    "https://codefm.app/other", "https://codefm.app/?other", "https://codefm.app/#other"] {
+                    "http://codefm.app/player", "https://codefm.app.example.com/", "https://sub.codefm.app/"] {
             for initialLoad in [false, true] {
                 XCTAssertEqual(policy(url, mainFrame: true, initialLoad: initialLoad), .cancel, url)
             }
