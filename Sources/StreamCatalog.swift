@@ -12,6 +12,13 @@ struct StreamCatalog: Equatable {
 }
 
 extension StreamCatalog {
+    enum ValidationError: Error, Equatable {
+        case unsupportedSchemaVersion(Int)
+        case noUsableStreams
+    }
+
+    typealias Fetch = (URLRequest, @escaping (Data?, URLResponse?) -> Void) -> Void
+
     private static let logger = Logger(subsystem: "com.johncioni.codefm", category: "StreamCatalog")
     static let bundledResourceName = "streams"
     static let bundledResourceExtension = "json"
@@ -42,10 +49,13 @@ extension StreamCatalog {
         return try decode(from: data)
     }
 
-    /// Tolerant top-level decode. Top-level fields and `streams` array are required;
-    /// individual stream entries that fail to decode are logged and dropped.
+    /// Accept schema 1 catalogs with at least one usable stream. Required top-level
+    /// fields must decode; malformed individual entries are logged and dropped.
     static func decode(from data: Data) throws -> StreamCatalog {
         let raw = try JSONDecoder().decode(RawCatalog.self, from: data)
+        guard raw.schemaVersion == 1 else {
+            throw ValidationError.unsupportedSchemaVersion(raw.schemaVersion)
+        }
         let parsedStreams: [Stream] = raw.streams.compactMap { rawValue in
             do {
                 return try JSONDecoder().decode(Stream.self, from: rawValue)
@@ -53,6 +63,9 @@ extension StreamCatalog {
                 logger.warning("Skipping malformed stream entry: \(error.localizedDescription)")
                 return nil
             }
+        }
+        guard !parsedStreams.isEmpty else {
+            throw ValidationError.noUsableStreams
         }
         return StreamCatalog(
             schemaVersion: raw.schemaVersion,
@@ -73,34 +86,42 @@ extension StreamCatalog {
 
     /// Load with the bundled→cache→remote precedence described in the spec.
     /// - Synchronous: returns the best available catalog right now (cache if present, else bundled).
-    /// - Triggers a background remote refresh; on success, writes to cache and posts `catalogDidUpdate`.
+    /// - Refreshes remotely and caches accepted responses; completion receives the update or current catalog.
     static func loadAtLaunch(completion: ((StreamCatalog) -> Void)? = nil) -> StreamCatalog {
+        loadAtLaunch(cacheURL: cacheURL, fetch: fetchRemote, completion: completion)
+    }
+
+    static func loadAtLaunch(
+        cacheURL: URL,
+        fetch: Fetch,
+        completion: ((StreamCatalog) -> Void)? = nil
+    ) -> StreamCatalog {
         let current: StreamCatalog
-        let cached = try? loadFromCache()
+        let cached = try? loadFromCache(at: cacheURL)
         let bundled = try? loadBundled()
 
         // Prefer the cache only when it's at least as fresh as the bundled file.
         // Without this check, an app-update that brings a fresher streams.json
         // is masked by yesterday's cache until the background remote refresh
         // wins the race.
-        if let cached, isCacheFresherThanBundle() {
+        if let cached, isCacheFresherThanBundle(cacheURL: cacheURL) {
             current = cached
         } else if let bundled {
             current = bundled
         } else if let cached {
             current = cached
         } else {
-            preconditionFailure("Code FM is missing its bundled stream catalog")
+            preconditionFailure("Code FM's bundled stream catalog is missing or invalid")
         }
 
-        refreshRemoteInBackground { updated in
+        refreshRemoteInBackground(cacheURL: cacheURL, fetch: fetch) { updated in
             completion?(updated ?? current)
         }
 
         return current
     }
 
-    private static func isCacheFresherThanBundle() -> Bool {
+    private static func isCacheFresherThanBundle(cacheURL: URL) -> Bool {
         guard
             let bundleURL = Bundle.main.url(
                 forResource: bundledResourceName,
@@ -120,19 +141,23 @@ extension StreamCatalog {
         return cacheDate >= bundleDate
     }
 
-    private static func loadFromCache() throws -> StreamCatalog {
+    private static func loadFromCache(at cacheURL: URL) throws -> StreamCatalog {
         let data = try Data(contentsOf: cacheURL)
         return try decode(from: data)
     }
 
-    private static func refreshRemoteInBackground(_ done: @escaping (StreamCatalog?) -> Void) {
+    static func refreshRemoteInBackground(
+        cacheURL: URL = cacheURL,
+        fetch: Fetch = fetchRemote,
+        _ done: @escaping (StreamCatalog?) -> Void
+    ) {
         var request = URLRequest(url: remoteURL)
         request.timeoutInterval = 5
         // GitHub raw sets cache-control: max-age=300 — without bypassing the
         // local URLCache, the second launch of a session can replay a stale
         // body and silently drop catalog changes that just shipped.
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        URLSession.shared.dataTask(with: request) { data, response, _ in
+        fetch(request) { data, response in
             guard
                 let data,
                 let http = response as? HTTPURLResponse, http.statusCode == 200,
@@ -143,6 +168,12 @@ extension StreamCatalog {
             }
             try? data.write(to: cacheURL)
             DispatchQueue.main.async { done(catalog) }
+        }
+    }
+
+    private static func fetchRemote(request: URLRequest, done: @escaping (Data?, URLResponse?) -> Void) {
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            done(data, response)
         }.resume()
     }
 

@@ -2,6 +2,13 @@
 
 Newest first. Format and rules: `README.md` in this directory.
 
+## 2026-11-29 The catalog on main must stay readable by every installed build
+
+Every installed build reads `streams.json` from `main`. Builds after 1.4.6
+reject an unknown `schemaVersion` and keep their catalog, but 1.4.6 and
+earlier ignore it and crash on a catalog with no entry they can decode, so
+keep entries they can read or bump `schemaVersion` only alongside them. PR #74.
+
 ## 2026-10-08 Which automatic station swaps keep the play request
 
 A refresh reload and the provisional launch pick's replacement or removal

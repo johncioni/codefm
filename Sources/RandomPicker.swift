@@ -7,9 +7,8 @@ enum RandomPicker {
     }
 
     /// Uniformly picks a stream from the catalog.
-    /// Precondition: `catalog.streams` is non-empty (enforced — empty catalogs are a hard build error per spec).
+    /// Catalog decoding rejects empty catalogs before they reach any picker.
     static func pick(from catalog: StreamCatalog) -> Stream {
-        precondition(!catalog.streams.isEmpty, "Catalog must contain at least one stream")
         return catalog.streams.randomElement()!
     }
 }
