@@ -2,11 +2,12 @@
 
 Newest first. Format and rules: `README.md` in this directory.
 
-## 2026-11-29 Catalog schema compatibility across installed versions
+## 2026-11-29 The catalog on main must stay readable by every installed build
 
-Every installed version reads the catalog on `main`. A format change that
-older builds cannot read must bump `schemaVersion`; builds reject versions
-they do not know and retain their current or bundled catalog. PR TBD.
+Every installed build reads `streams.json` from `main`. Builds after 1.4.6
+reject an unknown `schemaVersion` and keep their catalog, but 1.4.6 and
+earlier ignore it and crash on a catalog with no entry they can decode, so
+keep entries they can read or bump `schemaVersion` only alongside them. PR TBD.
 
 ## 2026-10-08 Which automatic station swaps keep the play request
 
