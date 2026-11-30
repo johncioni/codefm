@@ -9,7 +9,7 @@ final class StatusBarController: NSObject {
     private var aboutWindow: AboutWindow?
     private var whatsNewWindow: WhatsNewWindow?
     private var settingsWindowController: SettingsWindow?
-    private var spinnerView: NSView?
+    private var spinnerView: NSProgressIndicator?
     private var liquidGlassPanel: LiquidGlassMenuPanel?
 
     init(streamPlayer: StreamPlayer, catalog: StreamCatalog, isLaunchStreamProvisional: Bool) {
@@ -91,8 +91,8 @@ final class StatusBarController: NSObject {
         }
     }
 
-    @objc private func handleHotkeyConfigChanged() {
-        if Settings.shared.globalHotkeyEnabled {
+    @objc private func handleHotkeyConfigChanged(_ notification: Notification) {
+        if Settings.shared.globalHotkeyEnabled || notification.userInfo?["enableHotkey"] as? Bool == true {
             registerCurrentHotkey()
         } else {
             HotkeyManager.shared.unregister()
@@ -202,6 +202,7 @@ final class StatusBarController: NSObject {
 
     @objc private func configureHotkey() {
         openSettingsWindow(section: .general)
+        settingsWindowController?.recordHotkeyIfNeeded()
     }
 
     private func openStreamLibrary() {
@@ -219,9 +220,9 @@ final class StatusBarController: NSObject {
             win.onSetDefaultStream = { _ in /* persisted by the window directly */ }
             settingsWindowController = win
         }
-        settingsWindowController?.scroll(to: section)
         activateApp()
-        settingsWindowController?.window?.makeKeyAndOrderFront(nil)
+        settingsWindowController?.showWindow(nil)
+        settingsWindowController?.scroll(to: section)
     }
 
     @objc private func showAbout() {
@@ -245,16 +246,19 @@ final class StatusBarController: NSObject {
 
     @discardableResult
     func registerCurrentHotkey() -> Bool {
+        guard let hotkey = Settings.shared.hotkey else {
+            HotkeyManager.shared.unregister()
+            Settings.shared.globalHotkeyEnabled = false
+            return false
+        }
         let didRegister = HotkeyManager.shared.register(
-            keyCode: Settings.shared.hotkeyKeyCode,
-            modifiers: Settings.shared.hotkeyModifiers
+            keyCode: hotkey.keyCode,
+            modifiers: hotkey.modifiers
         ) { [weak self] in
             self?.streamPlayer.togglePlayback()
         }
 
-        if !didRegister {
-            Settings.shared.globalHotkeyEnabled = false
-        }
+        Settings.shared.globalHotkeyEnabled = didRegister
 
         return didRegister
     }
@@ -297,48 +301,26 @@ final class StatusBarController: NSObject {
             button.addSubview(spinner)
         }
         spinner.isHidden = false
+        spinner.startAnimation(nil)
     }
 
     private func hideSpinner() {
+        spinnerView?.stopAnimation(nil)
         spinnerView?.isHidden = true
     }
 
-    private static func makeSpinnerView(in bounds: NSRect) -> NSView {
-        let size: CGFloat = 17
-        let view = NSView(frame: bounds)
-        view.wantsLayer = true
-
-        let container = CALayer()
-        container.bounds = NSRect(x: 0, y: 0, width: size, height: size)
-        container.position = CGPoint(x: bounds.midX, y: bounds.midY + 2.5)
-
-        let dotCount = 8
-        let dotSize: CGFloat = 2.5
-        let radius: CGFloat = (size - dotSize) / 2.2
-
-        for i in 0..<dotCount {
-            let angle = (CGFloat(i) / CGFloat(dotCount)) * .pi * 2 - .pi / 2
-            let x = size / 2 + cos(angle) * radius - dotSize / 2
-            let y = size / 2 + sin(angle) * radius - dotSize / 2
-
-            let dot = CALayer()
-            dot.frame = NSRect(x: x, y: y, width: dotSize, height: dotSize)
-            dot.cornerRadius = dotSize / 2
-            dot.backgroundColor = NSColor.white.cgColor
-            dot.opacity = Float(1.0 - (CGFloat(i) / CGFloat(dotCount)) * 0.75)
-            container.addSublayer(dot)
-        }
-
-        let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
-        rotation.fromValue = 0
-        rotation.toValue = -Double.pi * 2
-        rotation.duration = 0.8
-        rotation.repeatCount = .infinity
-        rotation.isRemovedOnCompletion = false
-        container.add(rotation, forKey: "spin")
-
-        view.layer?.addSublayer(container)
-        return view
+    private static func makeSpinnerView(in bounds: NSRect) -> NSProgressIndicator {
+        let spinner = NSProgressIndicator(frame: .zero)
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isIndeterminate = true
+        spinner.sizeToFit()
+        spinner.setFrameOrigin(NSPoint(
+            x: bounds.midX - spinner.frame.width / 2,
+            y: bounds.midY - spinner.frame.height / 2
+        ))
+        spinner.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
+        return spinner
     }
 }
 
