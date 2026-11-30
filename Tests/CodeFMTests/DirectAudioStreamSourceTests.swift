@@ -113,6 +113,40 @@ final class DirectAudioStreamSourceTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func test_hlsAndPlainAudioGoDirectlyToPlayer() async {
+        for path in ["radio.m3u8", "live"] {
+            let url = URL(string: "https://example.com/\(path)")!
+            var playerURLs: [URL] = []
+            let source = DirectAudioStreamSource(url: url, makePlayer: { item in
+                if let asset = item.asset as? AVURLAsset { playerURLs.append(asset.url) }
+                return SilentAVPlayer(playerItem: item)
+            }, makeDataTask: { _, _ in
+                XCTFail("HLS and direct streams must bypass playlist resolution")
+                return ControlledDataTask()
+            })
+            source.play()
+            XCTAssertEqual(playerURLs, [url])
+            source.dispose()
+        }
+    }
+
+    @MainActor
+    func test_m3uResolvesFirstHTTPSStreamForPlayer() async {
+        var playerURLs: [URL] = []
+        let source = DirectAudioStreamSource(url: URL(string: "https://example.com/radio.m3u")!, makePlayer: { item in
+            if let asset = item.asset as? AVURLAsset { playerURLs.append(asset.url) }
+            return SilentAVPlayer(playerItem: item)
+        }, makeDataTask: { _, done in
+            done(Data("#EXTM3U\nhttps://example.com/first\nhttps://example.com/second".utf8), nil, nil)
+            return ControlledDataTask()
+        })
+        source.play()
+        await drainMainQueue()
+        XCTAssertEqual(playerURLs, [URL(string: "https://example.com/first")!])
+        source.dispose()
+    }
+
     private func drainMainQueue() async {
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }

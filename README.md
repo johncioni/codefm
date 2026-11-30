@@ -122,7 +122,7 @@ The app is ad-hoc signed and not notarized. On macOS 15 or later, open the app o
 - SomaFM stations play as direct audio through AVPlayer, with `.pls` and `.m3u` playlists resolved to their stream URLs.
 - Station picker in the menubar panel: the Stream row opens a menu with Random, stations grouped by genre, and Open Stream Library.
 - Settings window with a Stream Library grouped by genre, where you can play a station and set it as the default. Startup offers a random station on launch instead; General holds the hotkey recorder, replacing the standalone hotkey window.
-- The catalog refreshes in the background at launch from this repo's `main` branch, with the bundled copy as fallback, so new stations arrive without an app update.
+- The catalog refreshes from this repo's `main` branch at launch, when the current station goes Offline, on wake or network return, and every six hours, with the bundled copy as fallback.
 
 **Improved**
 - Stream health monitor probes stations at launch, hides offline stations from the menu and from the menu's Random pick, and dims them in Settings. The current station shows an Offline pill when it drops.
@@ -193,7 +193,7 @@ The app is ad-hoc signed and not notarized. On macOS 15 or later, open the app o
 
 ## How it works
 
-Code FM plays a curated catalog of live stations defined in `Resources/streams.json`. The app ships with that file, caches it in `~/Library/Application Support/Code FM/`, and refreshes it in the background from this repo's `main` branch, so new stations arrive without an app update.
+Code FM plays a curated catalog of live stations defined in `Resources/streams.json`. The app ships with that file and caches updates from this repo's `main` branch in `~/Library/Application Support/Code FM/`, so new stations arrive without an app update. Refreshes run at launch, when the current station goes Offline, on wake or network return, and every six hours.
 
 YouTube live stations play through an embedded WebKit view running the YouTube iframe API. The view stays off-screen and renders no video. SomaFM stations are direct audio streams that AVPlayer plays, after resolving a `.pls` or `.m3u` playlist to its stream URL when the catalog points at one.
 

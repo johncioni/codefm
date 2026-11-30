@@ -1,6 +1,7 @@
 import AppKit
 
 final class StatusBarController: NSObject {
+    var onStationOffline: (() -> Void)?
     private let statusItem: NSStatusItem
     private let streamPlayer: StreamPlayer
     private var catalog: StreamCatalog
@@ -21,11 +22,12 @@ final class StatusBarController: NSObject {
         unregister: { HotkeyManager.shared.unregister() }
     )
 
-    init(streamPlayer: StreamPlayer, catalog: StreamCatalog, isLaunchStreamProvisional: Bool) {
+    init(streamPlayer: StreamPlayer, catalog: StreamCatalog, isLaunchStreamProvisional: Bool,
+         statusItem: NSStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)) {
         self.streamPlayer = streamPlayer
         self.catalog = catalog
         self.isLaunchStreamProvisional = isLaunchStreamProvisional
-        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        self.statusItem = statusItem
 
         super.init()
 
@@ -38,6 +40,7 @@ final class StatusBarController: NSObject {
             switch state {
             case .offline:
                 StreamHealthMonitor.shared.markUnavailable(streamPlayer.currentStream.id)
+                self.onStationOffline?()
             case .playing:
                 self.isLaunchStreamProvisional = false
                 StreamHealthMonitor.shared.markAvailable(streamPlayer.currentStream.id)
@@ -93,7 +96,7 @@ final class StatusBarController: NSObject {
         }
     }
 
-    func applyUpdatedCatalog(_ updated: StreamCatalog) {
+    func applyUpdatedCatalog(_ updated: StreamCatalog, trigger: CatalogRefreshTrigger) {
         self.catalog = updated
         liquidGlassPanel?.allStreams = StreamHealthMonitor.shared.available(in: updated.streams)
         settingsWindowController?.updateCatalog(updated)
@@ -101,6 +104,8 @@ final class StatusBarController: NSObject {
         // default. Preserve a provisional stream's play request unless the player
         // paused itself; otherwise resume only if the previous stream was loading
         // or playing.
+        // Background refreshes never start an Offline station; launch and the
+        // immediate Offline-triggered refresh retain the existing autoplay rules.
         // If the current stream is still there, apply its refreshed entry.
         if !updated.streams.contains(streamPlayer.currentStream) {
             let healthyRandom = Settings.shared.defaultStreamId == DefaultStreamResolver.randomSentinel
@@ -113,7 +118,8 @@ final class StatusBarController: NSObject {
             let autoplay = RemovedStreamAutoplay.decide(
                 isProvisional: isLaunchStreamProvisional,
                 wantsPlayback: streamPlayer.wantsPlayback,
-                state: streamPlayer.state
+                state: streamPlayer.state,
+                trigger: trigger
             )
             streamPlayer.load(stream: newDefault, autoplay: autoplay)
             if isLaunchStreamProvisional && !autoplay {
@@ -121,7 +127,8 @@ final class StatusBarController: NSObject {
                 liquidGlassPanel?.updatePlayerState(streamPlayer.state)
             }
         } else if let refreshed = updated.stream(withId: streamPlayer.currentStream.id) {
-            streamPlayer.refresh(with: refreshed)
+            streamPlayer.refresh(with: refreshed,
+                                 allowAutoplay: trigger.allowsOfflineAutoplay || streamPlayer.state != .offline)
             liquidGlassPanel?.updatePlayerState(streamPlayer.state)
         }
     }
@@ -306,7 +313,9 @@ final class StatusBarController: NSObject {
 /// active attempt (loading or playing), so one that failed is replaced
 /// silently.
 enum RemovedStreamAutoplay {
-    static func decide(isProvisional: Bool, wantsPlayback: Bool, state: PlayerState) -> Bool {
-        isProvisional ? wantsPlayback : (state == .loading || state == .playing)
+    static func decide(isProvisional: Bool, wantsPlayback: Bool, state: PlayerState,
+                       trigger: CatalogRefreshTrigger = .launch) -> Bool {
+        guard state != .offline || trigger.allowsOfflineAutoplay else { return false }
+        return isProvisional ? wantsPlayback : (state == .loading || state == .playing)
     }
 }
