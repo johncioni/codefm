@@ -46,6 +46,8 @@ jobs:
       # workflow whose whole job is supply-chain hygiene.
       - name: Install gitleaks
         env:
+          # Bumped by hand on purpose: secret-scanner updates get a human review.
+          # Update both the version and SHA-256 of its linux_x64.tar.gz release asset.
           GITLEAKS_VERSION: 8.30.1
           GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         run: |

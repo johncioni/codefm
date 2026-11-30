@@ -46,6 +46,15 @@ jobs:
       - name: Test
         run: swift test
 
+      - name: Validate property lists
+        run: plutil -lint Resources/Info.plist Resources/CodeFM.entitlements
+
+      - name: Build release app (arm64 and x86_64)
+        run: ./Scripts/build-app.sh
+
+      - name: Verify app signature
+        run: codesign --verify --strict --verbose=2 "build/Code FM.app"
+
   lint:
     # Same image as the ci job: SwiftLint loads SourceKit from the runner's
     # Xcode, as it does on a dev Mac, so results match a local run.
