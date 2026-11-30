@@ -2,6 +2,13 @@
 
 Newest first. Format and rules: `README.md` in this directory.
 
+## 2026-11-30 Native panel controls; two input paths for the status item
+
+Panel rows are native AppKit controls, labelled on their cells, and Tab follows
+the system Keyboard Navigation setting. Status-item mouse clicks go through a
+local monitor that classifies by event type; keyboard and VoiceOver open the
+panel via the "Show Code FM controls" action and activate the app. PR TBD.
+
 ## 2026-11-30 Ship the zip that build-app.sh writes
 
 `Scripts/build-app.sh` installs resources at 644, signs ad-hoc with the
