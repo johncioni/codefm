@@ -2,6 +2,13 @@
 
 Newest first. Format and rules: `README.md` in this directory.
 
+## 2026-11-29 Retry dropped playback on reconnect, never after sleep
+
+Retry a dropped station only when the network returns while the Mac is awake
+and the play request is kept. Sleep ends the play request, so wake only
+re-checks availability and never resumes audio (John, 2026-11-29).
+PR TBD.
+
 ## 2026-11-29 Station health changes only on a definite server answer
 
 A no-answer probe (offline, timeout, 429, 5xx) keeps health as it was, never

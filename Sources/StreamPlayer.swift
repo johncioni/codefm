@@ -15,6 +15,8 @@ final class StreamPlayer {
     var wantsPlayback: Bool { isPlaybackRequested && currentSource?.isPausedByPlayer != true }
     private var currentSource: StreamSource?
     private let sourceFactory: (Stream) -> StreamSource
+    private let notificationCenter: NotificationCenter
+    private var connectivityObservers: [NSObjectProtocol] = []
 
     var volume: Float = 1.0 {
         didSet {
@@ -26,10 +28,25 @@ final class StreamPlayer {
 
     var state: PlayerState { currentSource?.state ?? .stopped }
 
-    init(initialStream: Stream, sourceFactory: @escaping (Stream) -> StreamSource = StreamPlayer.makeSource) {
+    init(initialStream: Stream, notificationCenter: NotificationCenter = .default,
+         sourceFactory: @escaping (Stream) -> StreamSource = StreamPlayer.makeSource) {
         self.currentStream = initialStream
         self.sourceFactory = sourceFactory
+        self.notificationCenter = notificationCenter
         rebuildSource(for: initialStream)
+        connectivityObservers = [
+            notificationCenter.addObserver(forName: .codeFMNetworkCameBack, object: nil, queue: nil) { [weak self] _ in
+                guard let self, self.state == .offline, self.wantsPlayback else { return }
+                self.currentSource?.play()
+            },
+            notificationCenter.addObserver(forName: .codeFMWillSleep, object: nil, queue: nil) { [weak self] _ in
+                self?.stop()
+            }
+        ]
+    }
+
+    deinit {
+        connectivityObservers.forEach { notificationCenter.removeObserver($0) }
     }
 
     /// Warm up the source so the first user click feels instant. Sources that have
