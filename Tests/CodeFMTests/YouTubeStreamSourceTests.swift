@@ -5,6 +5,191 @@ import XCTest
 
 final class YouTubeStreamSourceTests: XCTestCase {
     @MainActor
+    func test_notLiveWithoutFallbackGoesOfflineWithoutPublishingPlaying() async {
+        var views: [SilentWebView] = []
+        let source = makeSource { views.append($0) }
+        defer { source.dispose() }
+        var states: [PlayerState] = []
+        source.onStateChange = { states.append($0) }
+        source.play()
+        source.handlePlayerMessage(["type": "ready"], from: views[0])
+        source.handlePlayerMessage(["type": "notLive"], from: views[0])
+        XCTAssertEqual(source.state, .offline)
+        XCTAssertEqual(states, [.loading, .offline])
+        XCTAssertNil(views[0].window)
+    }
+
+    @MainActor
+    func test_notLiveUsesChannelFallbackWithoutSendingAnotherStop() async {
+        for resolvedId: String? in [nil, "newvideo123"] {
+            var views: [SilentWebView] = []
+            var completion: ((String?) -> Void)?
+            var lookups = 0
+            let source = makeSource(liveFallback: true, resolver: { _, callback in
+                lookups += 1
+                completion = callback
+            }) { views.append($0) }
+            defer { source.dispose() }
+            var states: [PlayerState] = []
+            source.onStateChange = { states.append($0) }
+            source.play()
+            source.handlePlayerMessage(["type": "ready"], from: views[0])
+            let scriptsBeforeReport = views[0].scripts
+            source.handlePlayerMessage(["type": "notLive"], from: views[0])
+            XCTAssertEqual(lookups, 1)
+            XCTAssertEqual(views[0].scripts, scriptsBeforeReport)
+            source.handlePlayerMessage(["type": "state", "state": "stopped", "reason": "command"], from: views[0])
+            source.handlePlayerMessage(["type": "state", "state": "stopped", "reason": "cued"], from: views[0])
+            XCTAssertEqual(states, [.loading])
+            XCTAssertFalse(source.isPausedByPlayer)
+            completion?(resolvedId)
+            if resolvedId != nil {
+                XCTAssertEqual(views.count, 2)
+                guard views.count == 2 else { continue }
+                source.handlePlayerMessage(["type": "ready"], from: views[1])
+                XCTAssertEqual(views[1].scripts.last, "window.CodeFMPlayer && window.CodeFMPlayer.play();")
+                source.handlePlayerMessage(["type": "state", "state": "playing"], from: views[1])
+                XCTAssertEqual(states, [.loading, .playing])
+            } else {
+                XCTAssertEqual(states, [.loading, .offline])
+            }
+        }
+    }
+
+    @MainActor
+    func test_notLiveWithoutPlayRequestPreservesStoppedWithoutLookup() async {
+        for liveFallback in [false, true] {
+            for stopAfterPlay in [false, true] {
+                var views: [SilentWebView] = []
+                var lookups = 0
+                let source = makeSource(liveFallback: liveFallback, resolver: { _, _ in lookups += 1 }) { views.append($0) }
+                defer { source.dispose() }
+                source.prefetch()
+                source.handlePlayerMessage(["type": "ready"], from: views[0])
+                if stopAfterPlay {
+                    source.play()
+                    source.stop()
+                }
+                var states: [PlayerState] = []
+                source.onStateChange = { states.append($0) }
+                let scriptsBeforeReport = views[0].scripts
+                source.handlePlayerMessage(["type": "notLive"], from: views[0])
+                XCTAssertEqual(source.state, .stopped)
+                XCTAssertEqual(states, [])
+                XCTAssertEqual(lookups, 0)
+                XCTAssertEqual(views[0].scripts, scriptsBeforeReport)
+                XCTAssertNotNil(views[0].window)
+                source.play()
+                XCTAssertEqual(views.count, 1)
+                XCTAssertEqual(source.state, .loading)
+            }
+        }
+    }
+
+    @MainActor
+    func test_quickStopThenPlayIgnoresCueAndCommandStopsInEitherOrder() async {
+        for cueBeforePlay in [false, true] {
+            var views: [SilentWebView] = []
+            let source = makeSource { views.append($0) }
+            defer { source.dispose() }
+            source.play()
+            source.handlePlayerMessage(["type": "ready"], from: views[0])
+            source.handlePlayerMessage(["type": "state", "state": "playing"], from: views[0])
+            source.stop()
+            let cued: [String: Any] = ["type": "state", "state": "stopped", "reason": "cued"]
+            if cueBeforePlay { source.handlePlayerMessage(cued, from: views[0]) }
+            var states: [PlayerState] = []
+            source.onStateChange = { states.append($0) }
+            source.play()
+            source.handlePlayerMessage(["type": "state", "state": "stopped", "reason": "command"], from: views[0])
+            source.handlePlayerMessage(cued, from: views[0])
+            XCTAssertEqual(source.state, .loading)
+            XCTAssertEqual(states, [.loading])
+            XCTAssertFalse(source.isPausedByPlayer)
+            source.handlePlayerMessage(["type": "state", "state": "playing"], from: views[0])
+            source.handlePlayerMessage(cued, from: views[0])
+            XCTAssertEqual(source.state, .playing)
+            XCTAssertEqual(states, [.loading, .playing])
+            XCTAssertFalse(source.isPausedByPlayer)
+        }
+    }
+
+    @MainActor
+    func test_cuedStopDoesNotPreventPlaybackTimeout() async throws {
+        var views: [SilentWebView] = []
+        let source = makeSource { views.append($0) }
+        defer { source.dispose() }
+        source.play()
+        let deadline = try XCTUnwrap(source.playbackTimer)
+        for reason in ["cued", "command"] {
+            source.handlePlayerMessage(["type": "state", "state": "stopped", "reason": reason], from: views[0])
+            XCTAssertTrue(source.playbackTimer === deadline)
+            XCTAssertTrue(deadline.isValid)
+        }
+        deadline.fire()
+        XCTAssertEqual(source.state, .offline)
+        XCTAssertNil(source.playbackTimer)
+        XCTAssertFalse(deadline.isValid)
+    }
+
+    @MainActor
+    func test_selfPauseStillStopsAndPreventsProcessExitAutoplay() async {
+        var views: [SilentWebView] = []
+        let source = makeSource { views.append($0) }
+        defer { source.dispose() }
+        source.play()
+        source.handlePlayerMessage(["type": "ready"], from: views[0])
+        source.handlePlayerMessage(["type": "state", "state": "playing"], from: views[0])
+        source.handlePlayerMessage(["type": "state", "state": "stopped"], from: views[0])
+        XCTAssertEqual(source.state, .stopped)
+        XCTAssertTrue(source.isPausedByPlayer)
+        source.webViewWebContentProcessDidTerminate(views[0])
+        XCTAssertEqual(views.count, 1)
+        XCTAssertNil(views[0].window)
+        XCTAssertEqual(source.state, .stopped)
+    }
+
+    @MainActor
+    func test_navigationAllowanceIsConsumedAndRearmedOnlyForNewViews() async {
+        var views: [SilentWebView] = []
+        let source = makeSource { views.append($0) }
+        defer { source.dispose() }
+        source.prefetch()
+        let initial = URL(string: "https://codefm.app/")
+        let embed = URL(string: "https://www.youtube.com/embed/abcdefghijk")
+        XCTAssertEqual(source.navigationDecision(for: initial, targetIsMainFrame: true, in: views[0]), .allow)
+        XCTAssertEqual(source.navigationDecision(for: initial, targetIsMainFrame: true, in: views[0]), .cancel)
+        XCTAssertEqual(source.navigationDecision(for: embed, targetIsMainFrame: false, in: views[0]), .allow)
+        source.play()
+        source.stop()
+        XCTAssertEqual(source.navigationDecision(for: initial, targetIsMainFrame: true, in: views[0]), .cancel)
+        source.play()
+        source.playbackTimedOut()
+        XCTAssertEqual(source.state, .offline)
+        source.play()
+        XCTAssertEqual(views.count, 2)
+        XCTAssertEqual(source.navigationDecision(for: initial, targetIsMainFrame: true, in: views[0]), .cancel)
+        XCTAssertEqual(source.navigationDecision(for: initial, targetIsMainFrame: true, in: views[1]), .allow)
+        source.webViewWebContentProcessDidTerminate(views[1])
+        XCTAssertEqual(views.count, 3)
+        XCTAssertEqual(source.navigationDecision(for: initial, targetIsMainFrame: true, in: views[2]), .allow)
+        XCTAssertEqual(source.navigationDecision(for: initial, targetIsMainFrame: true, in: views[2]), .cancel)
+    }
+
+    @MainActor
+    func test_newWindowIsCancelledWithoutConsumingInitialAllowance() async {
+        var views: [SilentWebView] = []
+        let source = makeSource { views.append($0) }
+        defer { source.dispose() }
+        source.prefetch()
+        let popup = URL(string: "https://www.youtube.com/")
+        XCTAssertEqual(source.navigationDecision(for: popup, targetIsMainFrame: nil, in: views[0]), .cancel)
+        XCTAssertTrue(views[0].uiDelegate === source)
+        XCTAssertEqual(source.navigationDecision(for: URL(string: "https://codefm.app/"),
+                                                  targetIsMainFrame: true, in: views[0]), .allow)
+    }
+
+    @MainActor
     func test_prefetchArmsAPIDeadlineAndReadyMessagesDisarmIt() async throws {
         for message in ["apiReady", "ready"] {
             var views: [SilentWebView] = []
