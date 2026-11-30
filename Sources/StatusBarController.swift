@@ -11,7 +11,16 @@ final class StatusBarController: NSObject {
     private var whatsNewWindow: WhatsNewWindow?
     private var settingsWindowController: SettingsWindow?
     private var spinnerView: NSProgressIndicator?
-    private var liquidGlassPanel: LiquidGlassMenuPanel?
+    private(set) var liquidGlassPanel: LiquidGlassMenuPanel?
+    private let panelApplication: PanelApplication
+    private var statusMouseMonitor: Any?
+    private lazy var mouseAdapter = StatusItemMouseAdapter { [weak self] action in
+        switch action {
+        case .togglePlayback: self?.streamPlayer.togglePlayback()
+        case .togglePanel: self?.showLiquidGlassPanel(origin: .mouse)
+        case .ignore: break
+        }
+    }
     private lazy var hotkeyRegistration = HotkeyRegistration(
         settings: .shared,
         register: { [weak self] shortcut in
@@ -23,7 +32,9 @@ final class StatusBarController: NSObject {
     )
 
     init(streamPlayer: StreamPlayer, catalog: StreamCatalog, isLaunchStreamProvisional: Bool,
-         statusItem: NSStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)) {
+         statusItem: NSStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength),
+         panelApplication: PanelApplication = PanelApplication()) {
+        self.panelApplication = panelApplication
         self.streamPlayer = streamPlayer
         self.catalog = catalog
         self.isLaunchStreamProvisional = isLaunchStreamProvisional
@@ -69,7 +80,12 @@ final class StatusBarController: NSObject {
             object: nil
         )
 
-        updateIcon(for: .stopped)
+        updateIcon(for: streamPlayer.state)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        if let statusMouseMonitor { NSEvent.removeMonitor(statusMouseMonitor) }
     }
 
     @objc private func handleOpenSettingsLibrary() {
@@ -135,16 +151,44 @@ final class StatusBarController: NSObject {
 
     private func setupButton() {
         guard let button = statusItem.button else { return }
-        button.action = #selector(handleClick)
+        button.action = #selector(showControls)
         button.target = self
-        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        button.setAccessibilityLabel("Code FM")
+        button.accessibleControl.setAccessibilityLabel("Code FM")
+        let actions = [
+            NSAccessibilityCustomAction(name: "Show Code FM controls") { [weak self] in
+                guard let self else { return false }
+                self.showControls()
+                return true
+            }
+        ]
+        button.setAccessibilityCustomActions(actions)
+        // AppKit can expose the cell as the unignored status-button element.
+        button.accessibleControl.setAccessibilityCustomActions(actions)
+        // Consume mouse activation before the native button sends its action;
+        // performClick, keyboard activation and accessibility press stay native.
+        let events: NSEvent.EventTypeMask = [
+            .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp
+        ]
+        statusMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self, weak button] event in
+            guard let self, let button else { return event }
+            return self.handleStatusMouseEvent(event, button: button)
+        }
     }
 
-    private func showLiquidGlassPanel() {
+    func handleStatusMouseEvent(_ event: NSEvent, button: NSStatusBarButton) -> NSEvent? {
+        let isInside = button.window != nil && event.window === button.window
+            && button.bounds.contains(button.convert(event.locationInWindow, from: nil))
+        let consumed = mouseAdapter.handle(event, isInside: isInside)
+        button.highlight(mouseAdapter.isPressed)
+        return consumed ? nil : event
+    }
+
+    private func showLiquidGlassPanel(origin: LiquidGlassMenuPanel.OpeningOrigin) {
         guard let button = statusItem.button else { return }
 
         if liquidGlassPanel == nil {
-            let panel = LiquidGlassMenuPanel(streamPlayer: streamPlayer)
+            let panel = LiquidGlassMenuPanel(streamPlayer: streamPlayer, application: panelApplication)
             panel.allStreams = StreamHealthMonitor.shared.available(in: catalog.streams)
             panel.currentStreamId = streamPlayer.currentStream.id
             panel.onSelectStream = { [weak self] stream in
@@ -176,24 +220,18 @@ final class StatusBarController: NSObject {
         // The panel's global event monitor ignores clicks on the status item, so the
         // panel stays open if the user clicks elsewhere on the icon — this toggle is
         // what closes it on a subsequent icon click.
-        if let panel = liquidGlassPanel, panel.isVisible {
+        if origin == .mouse, let panel = liquidGlassPanel, panel.isVisible {
             panel.close()
             return
         }
 
-        liquidGlassPanel?.show(below: button)
+        liquidGlassPanel?.show(below: button, origin: origin)
     }
 
     // MARK: - Actions
 
-    @objc private func handleClick() {
-        guard let event = NSApp.currentEvent else { return }
-
-        if event.type == .rightMouseUp {
-            showLiquidGlassPanel()
-        } else {
-            streamPlayer.togglePlayback()
-        }
+    @objc func showControls() {
+        showLiquidGlassPanel(origin: .accessibility)
     }
 
     private func configureHotkey(enablingHotkey: Bool) {
@@ -206,6 +244,7 @@ final class StatusBarController: NSObject {
     }
 
     func openSettingsWindow(section: SettingsSection) {
+        liquidGlassPanel?.closeForWindowTransition()
         if settingsWindowController == nil {
             let win = SettingsWindow(catalog: catalog, settings: .shared,
                                      hotkeyRegistration: hotkeyRegistration)
@@ -222,12 +261,14 @@ final class StatusBarController: NSObject {
     }
 
     @objc private func showAbout() {
+        liquidGlassPanel?.closeForWindowTransition()
         if aboutWindow == nil { aboutWindow = AboutWindow() }
         activateApp()
         aboutWindow?.makeKeyAndOrderFront(nil)
     }
 
     @objc private func showWhatsNew() {
+        liquidGlassPanel?.closeForWindowTransition()
         if whatsNewWindow == nil { whatsNewWindow = WhatsNewWindow() }
         activateApp()
         whatsNewWindow?.makeKeyAndOrderFront(nil)
@@ -255,6 +296,11 @@ final class StatusBarController: NSObject {
         button.alphaValue = state.opacity
 
         let label = state.accessibilityLabel(streamName: streamPlayer.currentStream.displayName)
+        if button.accessibilityValue() as? String != state.panelStatus {
+            button.setAccessibilityValue(state.panelStatus)
+            button.accessibleControl.setAccessibilityValue(state.panelStatus)
+            NSAccessibility.post(element: button.accessibleControl, notification: .valueChanged)
+        }
 
         if state == .loading {
             showSpinner(in: button)
@@ -293,6 +339,7 @@ final class StatusBarController: NSObject {
 
     private static func makeSpinnerView(in bounds: NSRect) -> NSProgressIndicator {
         let spinner = NSProgressIndicator(frame: .zero)
+        spinner.excludeFromAccessibility()
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.isIndeterminate = true

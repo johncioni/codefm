@@ -3,16 +3,16 @@ import XCTest
 @testable import CodeFM
 
 final class MenuPanelTests: XCTestCase {
-    func test_firstPanelSyncShowsOfflinePillAndLaterSyncRestoresHint() {
+    func test_firstPanelSyncShowsOfflineValueAndLaterSyncRestoresStation() {
         let (panel, source) = makePanel()
         defer { panel.close() }
 
-        XCTAssertEqual(streamRowTexts(in: panel), ["Station", "Offline"])
+        XCTAssertEqual(streamRowValue(in: panel), "Station — Offline")
         source.state = .playing
         panel.syncState()
-        XCTAssertEqual(streamRowTexts(in: panel), ["Station", "▾"])
+        XCTAssertEqual(streamRowValue(in: panel), "Station")
         panel.updatePlayerState(.offline)
-        XCTAssertEqual(streamRowTexts(in: panel), ["Station", "Offline"])
+        XCTAssertEqual(streamRowValue(in: panel), "Station — Offline")
     }
 
     func test_resigningKeyDismissesPanel() {
@@ -135,14 +135,10 @@ final class MenuPanelTests: XCTestCase {
         return (LiquidGlassMenuPanel(streamPlayer: player), source)
     }
 
-    private func streamRowTexts(in panel: NSPanel) -> [String] {
-        guard let root = panel.contentView,
-              let row = descendants(of: root).first(where: { $0.toolTip == "Switch stream"
-                  || $0.toolTip == "Stream temporarily unavailable — pick another" }) else { return [] }
-        return descendants(of: row).compactMap { view in
-            guard !view.isHiddenOrHasHiddenAncestor, let label = view as? NSTextField else { return nil }
-            return label.stringValue
-        }
+    private func streamRowValue(in panel: NSPanel) -> String? {
+        guard let root = panel.contentView else { return nil }
+        return descendants(of: root).compactMap { $0 as? NSPopUpButton }.first?
+            .accessibleControl.accessibilityValue() as? String
     }
 
     private func descendants(of view: NSView) -> [NSView] {
