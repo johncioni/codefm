@@ -155,45 +155,38 @@ final class YouTubeStreamSourceTests: XCTestCase {
         let source = makeSource { views.append($0) }
         defer { source.dispose() }
         source.prefetch()
-        let initial = PlayerNavigationAction(url: "https://codefm.app/", mainFrame: true)
-        let embed = PlayerNavigationAction(url: "https://www.youtube.com/embed/abcdefghijk", mainFrame: false)
-        func decide(_ action: WKNavigationAction, view: WKWebView) -> [WKNavigationActionPolicy] {
-            var decisions: [WKNavigationActionPolicy] = []
-            source.webView(view, decidePolicyFor: action) { decisions.append($0) }
-            return decisions
-        }
-        XCTAssertEqual(decide(initial, view: views[0]), [.allow])
-        XCTAssertEqual(decide(initial, view: views[0]), [.cancel])
-        XCTAssertEqual(decide(embed, view: views[0]), [.allow])
+        let initial = URL(string: "https://codefm.app/")
+        let embed = URL(string: "https://www.youtube.com/embed/abcdefghijk")
+        XCTAssertEqual(source.navigationDecision(for: initial, targetIsMainFrame: true, in: views[0]), .allow)
+        XCTAssertEqual(source.navigationDecision(for: initial, targetIsMainFrame: true, in: views[0]), .cancel)
+        XCTAssertEqual(source.navigationDecision(for: embed, targetIsMainFrame: false, in: views[0]), .allow)
         source.play()
         source.stop()
-        XCTAssertEqual(decide(initial, view: views[0]), [.cancel])
+        XCTAssertEqual(source.navigationDecision(for: initial, targetIsMainFrame: true, in: views[0]), .cancel)
         source.play()
         source.playbackTimedOut()
         XCTAssertEqual(source.state, .offline)
         source.play()
         XCTAssertEqual(views.count, 2)
-        XCTAssertEqual(decide(initial, view: views[0]), [.cancel])
-        XCTAssertEqual(decide(initial, view: views[1]), [.allow])
+        XCTAssertEqual(source.navigationDecision(for: initial, targetIsMainFrame: true, in: views[0]), .cancel)
+        XCTAssertEqual(source.navigationDecision(for: initial, targetIsMainFrame: true, in: views[1]), .allow)
         source.webViewWebContentProcessDidTerminate(views[1])
         XCTAssertEqual(views.count, 3)
-        XCTAssertEqual(decide(initial, view: views[2]), [.allow])
-        XCTAssertEqual(decide(initial, view: views[2]), [.cancel])
+        XCTAssertEqual(source.navigationDecision(for: initial, targetIsMainFrame: true, in: views[2]), .allow)
+        XCTAssertEqual(source.navigationDecision(for: initial, targetIsMainFrame: true, in: views[2]), .cancel)
     }
 
     @MainActor
-    func test_newWindowIsCancelledAndGetsNoWebView() async {
+    func test_newWindowIsCancelledWithoutConsumingInitialAllowance() async {
         var views: [SilentWebView] = []
         let source = makeSource { views.append($0) }
         defer { source.dispose() }
         source.prefetch()
-        let popup = PlayerNavigationAction(url: "https://www.youtube.com/", mainFrame: nil)
-        var decisions: [WKNavigationActionPolicy] = []
-        source.webView(views[0], decidePolicyFor: popup) { decisions.append($0) }
-        XCTAssertEqual(decisions, [.cancel])
+        let popup = URL(string: "https://www.youtube.com/")
+        XCTAssertEqual(source.navigationDecision(for: popup, targetIsMainFrame: nil, in: views[0]), .cancel)
         XCTAssertTrue(views[0].uiDelegate === source)
-        XCTAssertNil(source.webView(views[0], createWebViewWith: WKWebViewConfiguration(),
-                                    for: popup, windowFeatures: WKWindowFeatures()))
+        XCTAssertEqual(source.navigationDecision(for: URL(string: "https://codefm.app/"),
+                                                  targetIsMainFrame: true, in: views[0]), .allow)
     }
 
     @MainActor
@@ -543,28 +536,5 @@ private final class SilentWebView: WKWebView {
     override func evaluateJavaScript(_ javaScriptString: String, completionHandler: (@MainActor @Sendable (Any?, Error?) -> Void)? = nil) {
         scripts.append(javaScriptString)
         completionHandler?(nil, nil)
-    }
-}
-
-private final class PlayerNavigationAction: WKNavigationAction {
-    private let navigationURL: URL
-    private let frame: WKFrameInfo?
-    override var request: URLRequest { URLRequest(url: navigationURL) }
-    override var targetFrame: WKFrameInfo? { frame }
-
-    init(url: String, mainFrame: Bool?) {
-        navigationURL = URL(string: url)!
-        frame = mainFrame.map { PlayerFrameInfo(mainFrame: $0) }
-        super.init()
-    }
-}
-
-private final class PlayerFrameInfo: WKFrameInfo {
-    private let targetsMainFrame: Bool
-    override var isMainFrame: Bool { targetsMainFrame }
-
-    init(mainFrame: Bool) {
-        targetsMainFrame = mainFrame
-        super.init()
     }
 }

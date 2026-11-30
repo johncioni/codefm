@@ -509,16 +509,17 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(navigationDecision(for: navigationAction.request.url,
+                                           targetIsMainFrame: navigationAction.targetFrame?.isMainFrame, in: webView))
+    }
+
+    func navigationDecision(for url: URL?, targetIsMainFrame: Bool?, in webView: WKWebView) -> WKNavigationActionPolicy {
         // A nil target is a new-window request, never a player subframe.
-        guard self.webView === webView, let targetFrame = navigationAction.targetFrame else {
-            decisionHandler(.cancel)
-            return
-        }
-        let policy = Self.navigationPolicy(for: navigationAction.request.url,
-                                           isMainFrame: targetFrame.isMainFrame, isInitialLoad: isInitialPlayerLoad)
+        guard self.webView === webView, let targetIsMainFrame else { return .cancel }
+        let policy = Self.navigationPolicy(for: url, isMainFrame: targetIsMainFrame, isInitialLoad: isInitialPlayerLoad)
         // Consume before allowing any script to execute, not at didFinish.
-        if targetFrame.isMainFrame { isInitialPlayerLoad = false }
-        decisionHandler(policy)
+        if targetIsMainFrame { isInitialPlayerLoad = false }
+        return policy
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
