@@ -2,6 +2,13 @@
 
 Newest first. Format and rules: `README.md` in this directory.
 
+## 2026-11-29 Retry dropped playback on reconnect, never after sleep
+
+`StreamPlayer`'s reconnect retry is the one deliberate start from Offline,
+an exception to the 2026-10-08 rule requiring an active attempt. It requires
+an awake Mac and `wantsPlayback`. Sleep ends the request; wake never resumes
+audio (John, 2026-11-29). PR #76.
+
 ## 2026-11-29 Station health changes only on a definite server answer
 
 A no-answer probe (offline, timeout, 429, 5xx) keeps health as it was, never

@@ -543,7 +543,7 @@ private final class NowPlayingCardView: NSView {
             stateLabel.stringValue = "Now Playing"
             setStateDotColor(Palette.dotPlaying)
         case .loading:
-            playButton.setSymbol("play.fill")
+            playButton.setSymbol("stop.fill")
             stateLabel.stringValue = "Loading…"
             setStateDotColor(Palette.dotLoading)
         case .stopped:
