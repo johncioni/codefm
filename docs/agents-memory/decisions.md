@@ -6,7 +6,8 @@ Newest first. Format and rules: `README.md` in this directory.
 
 `Scripts/build-app.sh` installs resources at 644, signs ad-hoc with the
 hardened runtime (no `--deep`), and writes `build/Code-FM-<version>.zip` with
-`ditto --norsrc`. Upload that zip; a Finder zip of a 0700 icon broke 1.4.6. PR #82.
+`ditto --norsrc`. Upload that zip: a Finder zip of a 0700 icon broke 1.4.6.
+PR #82.
 
 ## 2026-11-29 The YouTube player refuses recordings and only loads its own page
 
