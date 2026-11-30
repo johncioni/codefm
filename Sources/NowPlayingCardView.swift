@@ -8,6 +8,7 @@ final class NowPlayingCardView: NSView {
     private let titleLabel = NSTextField(labelWithString: "Code FM")
     private let stateDot = NSView()
     private let stateLabel = NSTextField(labelWithString: "Now Playing")
+    private let stateCell = PlaybackStatusCell(textCell: "Now Playing")
     let playButton = CircularPlayButton()
     private let gradientLayer = CAGradientLayer()
 
@@ -20,6 +21,11 @@ final class NowPlayingCardView: NSView {
         iconView.excludeFromAccessibility()
         titleLabel.excludeFromAccessibility()
         stateDot.excludeFromAccessibility()
+        stateCell.isEditable = false
+        stateCell.isSelectable = false
+        stateCell.isBordered = false
+        stateCell.drawsBackground = false
+        stateLabel.cell = stateCell
         stateLabel.accessibleControl.setAccessibilityLabel("Playback status")
 
         layer?.cornerRadius = 10
@@ -106,7 +112,9 @@ final class NowPlayingCardView: NSView {
         if playButton.accessibleControl.accessibilityLabel() != state.panelActionLabel {
             playButton.accessibleControl.setAccessibilityLabel(state.panelActionLabel)
         }
-        if stateLabel.stringValue != state.panelStatus { stateLabel.stringValue = state.panelStatus }
+        let visibleStatus = state == .playing ? "Now Playing" : (state == .loading ? "Loading…" : state.panelStatus)
+        stateCell.spokenStatus = state.panelStatus
+        if stateLabel.stringValue != visibleStatus { stateLabel.stringValue = visibleStatus }
         switch state {
         case .playing:
             playButton.setSymbol("pause.fill")
@@ -131,4 +139,9 @@ final class NowPlayingCardView: NSView {
     @objc private func playPauseTapped() {
         onTogglePlayPause?()
     }
+}
+
+private final class PlaybackStatusCell: NSTextFieldCell {
+    var spokenStatus = "Playing"
+    override func accessibilityValue() -> Any? { spokenStatus }
 }

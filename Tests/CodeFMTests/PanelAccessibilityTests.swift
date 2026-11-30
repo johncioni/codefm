@@ -49,6 +49,10 @@ final class PanelAccessibilityTests: XCTestCase {
         for index in controls.indices {
             XCTAssertTrue(controls[index].nextKeyView === controls[(index + 1) % controls.count])
         }
+        panel.makeKeyAndOrderFront(nil)
+        for index in controls.indices {
+            XCTAssertTrue(controls[index].nextKeyView === controls[(index + 1) % controls.count])
+        }
         let views = descendants(try XCTUnwrap(panel.contentView)).compactMap { $0 as? NSControl }
         for label in labels {
             XCTAssertEqual(views.filter { $0.accessibleControl.isAccessibilityElement() && $0.accessibleControl.accessibilityLabel() == label }.count, 1)
@@ -70,7 +74,10 @@ final class PanelAccessibilityTests: XCTestCase {
                 .first { $0.accessibleControl.accessibilityLabel() == "Playback status" })
             XCTAssertEqual(statusView.accessibleControl.accessibilityRole(), .staticText)
             XCTAssertEqual(statusView.accessibleControl.accessibilityValue() as? String, status)
-            let chooser = try control("Station", in: panel)
+            let visibleStatus = state == .playing ? "Now Playing" : (state == .loading ? "Loading…" : status)
+            XCTAssertEqual(statusView.stringValue, visibleStatus)
+            let chooser = try XCTUnwrap(try control("Station", in: panel) as? NSPopUpButton)
+            XCTAssertEqual(chooser.title, state == .offline ? "Station — Offline" : "Station")
             XCTAssertEqual(chooser.accessibleControl.accessibilityValue() as? String,
                            state == .offline ? "Station — Offline" : "Station")
         }
@@ -274,12 +281,30 @@ final class PanelAccessibilityTests: XCTestCase {
         for (index, entry) in cases.enumerated() {
             let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                 timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
-                isARepeat: false, keyCode: entry.0))
+                isARepeat: true, keyCode: entry.0))
             XCTAssertTrue(panel.handlePanelKey(event))
             XCTAssertEqual(settings.volume, entry.1, accuracy: 0.001)
             XCTAssertEqual(source.volume, entry.1, accuracy: 0.001)
             XCTAssertEqual(source.volumeWrites, index + 1)
             XCTAssertEqual(slider.accessibleControl.accessibilityValueDescription(), entry.2)
+        }
+    }
+
+    func test_returnRepeatIsConsumedWithoutTogglingAgainAndANewPressStillWorks() throws {
+        let suite = "CodeFM.PanelReturnRepeat.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = Settings(defaults: defaults)
+        let (panel, _) = makePanel(settings: settings)
+        defer { panel.close() }
+        let toggle = try control("Play at Start", in: panel)
+        XCTAssertTrue(panel.makeFirstResponder(toggle))
+        for (isRepeat, expected) in [(false, true), (true, true), (true, true), (false, false)] {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: isRepeat, keyCode: 36))
+            XCTAssertTrue(panel.handlePanelKey(event))
+            XCTAssertEqual(settings.playAtStart, expected)
         }
     }
 

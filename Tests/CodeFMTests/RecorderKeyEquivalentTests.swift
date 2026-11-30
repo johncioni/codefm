@@ -32,6 +32,12 @@ final class RecorderKeyEquivalentTests: XCTestCase {
             if !consumed { _ = menu.performKeyEquivalent(with: event) }
             XCTAssertTrue(consumed)
             XCTAssertEqual(settings.hotkey, HotkeyShortcut(keyCode: UInt32(key), modifiers: 256))
+            let repeatEvent = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: 1, windowNumber: window.windowNumber, context: nil, characters: character,
+                charactersIgnoringModifiers: character, isARepeat: true, keyCode: key))
+            let repeatConsumed = window.performKeyEquivalent(with: repeatEvent)
+            if !repeatConsumed { _ = menu.performKeyEquivalent(with: repeatEvent) }
+            XCTAssertTrue(repeatConsumed)
             XCTAssertTrue(window.isVisible)
             XCTAssertEqual(commands.quitCount, 0)
             XCTAssertEqual(commands.closeCount, 0)
@@ -88,8 +94,27 @@ final class RecorderKeyEquivalentTests: XCTestCase {
             XCTAssertEqual(settings.hotkey, HotkeyShortcut(keyCode: UInt32(key), modifiers: 256))
             XCTAssertEqual(ended, [true])
             XCTAssertFalse(recorder.isRecording)
+            let repeatEvent = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 1,
+                windowNumber: 0, context: nil, characters: character,
+                charactersIgnoringModifiers: character, isARepeat: true, keyCode: key
+            ))
+            XCTAssertTrue(recorder.performKeyEquivalent(with: repeatEvent))
+            XCTAssertEqual(ended, [true])
+            let keyUp = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyUp, location: .zero, modifierFlags: .command, timestamp: 2,
+                windowNumber: 0, context: nil, characters: character,
+                charactersIgnoringModifiers: character, isARepeat: false, keyCode: key
+            ))
+            recorder.keyUp(with: keyUp)
+            XCTAssertFalse(recorder.performKeyEquivalent(with: repeatEvent))
             XCTAssertFalse(recorder.performKeyEquivalent(with: event))
             XCTAssertEqual(ended, [true])
+            recorder.beginRecording(enablingHotkey: true)
+            XCTAssertTrue(recorder.performKeyEquivalent(with: event))
+            XCTAssertTrue(recorder.performKeyEquivalent(with: repeatEvent))
+            XCTAssertFalse(recorder.performKeyEquivalent(with: event), "A new non-repeat press passes through even if key-up was lost")
+            XCTAssertEqual(ended, [true, true], "Repeats must never record or end a session again")
         }
     }
 }

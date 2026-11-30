@@ -10,6 +10,7 @@ final class HotkeyRecorderView: NSView {
     private let shortcutButton = NSButton()
     private(set) var isRecording = false
     private var enableAfterRecording = false
+    private var capturedKeyCode: UInt16?
     private let settings: Settings
     var onRecordingBegan: (() -> Void)?
     var onRecordingEnded: ((Bool) -> Void)?
@@ -86,6 +87,7 @@ final class HotkeyRecorderView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if consumesCapturedRepeat(event) { return }
         guard isRecording else {
             super.keyDown(with: event)
             return
@@ -94,9 +96,24 @@ final class HotkeyRecorderView: NSView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown && consumesCapturedRepeat(event) { return true }
         guard isRecording, event.type == .keyDown else { return super.performKeyEquivalent(with: event) }
         capture(event)
         return true
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if event.keyCode == capturedKeyCode { capturedKeyCode = nil }
+        super.keyUp(with: event)
+    }
+
+    private func consumesCapturedRepeat(_ event: NSEvent) -> Bool {
+        guard event.keyCode == capturedKeyCode else { return false }
+        if event.isARepeat { return true }
+        // A genuine second press must keep its ordinary menu/hotkey behavior,
+        // even if focus changed before the first press's key-up reached us.
+        capturedKeyCode = nil
+        return false
     }
 
     private func capture(_ event: NSEvent) {
@@ -112,6 +129,7 @@ final class HotkeyRecorderView: NSView {
         }
 
         let keyCode = UInt32(event.keyCode)
+        capturedKeyCode = event.keyCode
         let enable = enableAfterRecording
         isRecording = false
         enableAfterRecording = false

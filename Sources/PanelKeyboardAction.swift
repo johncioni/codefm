@@ -3,18 +3,21 @@ import AppKit
 enum PanelKeyboardAction: Equatable {
     enum Control { case none, button, toggle, chooser, slider }
     case passThrough
+    case consume
     case press
     case openMenu
     case adjustVolume(Double)
     case setVolume(Double)
 
-    static func decide(control: Control, key: UInt16, modifiers: NSEvent.ModifierFlags) -> Self {
+    static func decide(control: Control, key: UInt16, modifiers: NSEvent.ModifierFlags, isARepeat: Bool = false) -> Self {
         guard modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .passThrough }
         switch control {
         case .button, .toggle:
-            return key == 36 || key == 76 ? .press : .passThrough
+            guard key == 36 || key == 76 else { return .passThrough }
+            return isARepeat ? .consume : .press
         case .chooser:
-            return key == 36 || key == 76 || key == 125 ? .openMenu : .passThrough
+            guard key == 36 || key == 76 || key == 125 else { return .passThrough }
+            return isARepeat ? .consume : .openMenu
         case .slider:
             switch key {
             case 123, 125: return .adjustVolume(-0.05)

@@ -5,6 +5,8 @@ final class LiquidGlassMenuPanel: NSPanel, NSMenuDelegate {
     enum OpeningOrigin { case mouse, accessibility }
     private let streamPlayer: StreamPlayer
     private let settings: Settings
+    private let application: PanelApplication
+    private let activationTimeout: TimeInterval
 
     private let nowPlayingCard = NowPlayingCardView()
     private let streamRow = StationRow()
@@ -21,6 +23,10 @@ final class LiquidGlassMenuPanel: NSPanel, NSMenuDelegate {
     private var eventMonitorLocal: Any?
     private var statusItemScreenFrame: NSRect = .zero
     private weak var pendingOpeningButton: NSStatusBarButton?
+    private var pendingOpeningID: UUID?
+    private var activationFallback: DispatchWorkItem?
+    private var activatedApplicationForPanel = false
+    private var openingAnotherWindow = false
     private var isTrackingMenu = false
 
     var allStreams: [Stream] = [] {
@@ -42,7 +48,10 @@ final class LiquidGlassMenuPanel: NSPanel, NSMenuDelegate {
     private static let panelWidth: CGFloat = 320
     private static let glassMargin: CGFloat = 8
 
-    init(streamPlayer: StreamPlayer, settings: Settings = .shared) {
+    init(streamPlayer: StreamPlayer, settings: Settings = .shared,
+         application: PanelApplication = PanelApplication(), activationTimeout: TimeInterval = 0.5) {
+        self.application = application
+        self.activationTimeout = activationTimeout
         self.settings = settings
         self.streamPlayer = streamPlayer
         super.init(
@@ -80,6 +89,7 @@ final class LiquidGlassMenuPanel: NSPanel, NSMenuDelegate {
     }
 
     deinit {
+        activationFallback?.cancel()
         NotificationCenter.default.removeObserver(self)
         removeEventMonitors()
     }
@@ -228,7 +238,7 @@ final class LiquidGlassMenuPanel: NSPanel, NSMenuDelegate {
             guard let self else { return }
             if !self.settings.globalHotkeyEnabled, self.settings.hotkey == nil {
                 self.enableHotkeyToggle.isOn = false
-                self.close()
+                self.closeForWindowTransition()
                 self.onConfigureHotkey?(true)
                 return
             }
@@ -240,17 +250,17 @@ final class LiquidGlassMenuPanel: NSPanel, NSMenuDelegate {
         }
 
         configureHotkeyRow.onClick = { [weak self] in
-            self?.close()
+            self?.closeForWindowTransition()
             self?.onConfigureHotkey?(false)
         }
 
         aboutRow.onClick = { [weak self] in
-            self?.close()
+            self?.closeForWindowTransition()
             self?.onShowAbout?()
         }
 
         whatsNewRow.onClick = { [weak self] in
-            self?.close()
+            self?.closeForWindowTransition()
             self?.onShowWhatsNew?()
         }
 
@@ -367,27 +377,62 @@ final class LiquidGlassMenuPanel: NSPanel, NSMenuDelegate {
     }
 
     @objc private func handleOpenLibrary(_ sender: NSMenuItem) {
-        close()
+        closeForWindowTransition()
         onOpenStreamLibrary?()
     }
 
     // MARK: - Show / close
 
     func show(below button: NSStatusBarButton, origin: OpeningOrigin) {
-        if origin == .accessibility && !NSApp.isActive {
-            pendingOpeningButton = button
-            NSApp.activate(ignoringOtherApps: true)
-            // Accessory app activation may complete on a later run-loop turn.
-            guard NSApp.isActive else { return }
+        if isVisible {
+            // Repeated accessibility opening must not restart animation or move focus.
+            makeKeyAndOrderFront(nil)
+            return
         }
-        pendingOpeningButton = nil
+        if origin == .accessibility {
+            if pendingOpeningID != nil {
+                if application.isActive() { finishPendingOpening(activated: true) }
+                return
+            }
+            if !application.isActive() {
+                let requestID = UUID()
+                pendingOpeningID = requestID
+                pendingOpeningButton = button
+                let fallback = DispatchWorkItem { [weak self] in
+                    guard let self, self.pendingOpeningID == requestID else { return }
+                    self.finishPendingOpening(activated: self.application.isActive())
+                }
+                activationFallback = fallback
+                application.schedule(activationTimeout, fallback)
+                application.activate()
+                if application.isActive() { finishPendingOpening(activated: true) }
+                return
+            }
+        }
+        clearPendingOpening()
         showActivated(below: button, origin: origin)
     }
 
     @objc private func applicationDidBecomeActive(_ notification: Notification) {
-        guard let button = pendingOpeningButton else { return }
+        guard application.isActive() else { return }
+        finishPendingOpening(activated: true)
+    }
+
+    private func finishPendingOpening(activated: Bool) {
+        guard pendingOpeningID != nil else { return }
+        let button = pendingOpeningButton
+        clearPendingOpening()
+        guard let button else { return }
+        activatedApplicationForPanel = activated
+        // On timeout the same keyboard-focus path opens without another activation request.
+        showActivated(below: button, origin: .accessibility)
+    }
+
+    private func clearPendingOpening() {
+        pendingOpeningID = nil
         pendingOpeningButton = nil
-        show(below: button, origin: .accessibility)
+        activationFallback?.cancel()
+        activationFallback = nil
     }
 
     private func showActivated(below button: NSStatusBarButton, origin openingOrigin: OpeningOrigin) {
@@ -434,16 +479,37 @@ final class LiquidGlassMenuPanel: NSPanel, NSMenuDelegate {
         installEventMonitors()
     }
 
+    func closeForWindowTransition() {
+        openingAnotherWindow = true
+        close()
+    }
+
     override func close() {
-        pendingOpeningButton = nil
-        removeEventMonitors()
+        let shouldHide = prepareToDismiss()
         super.close()
+        if shouldHide { application.hide() }
     }
 
     override func orderOut(_ sender: Any?) {
-        pendingOpeningButton = nil
-        removeEventMonitors()
+        let shouldHide = prepareToDismiss()
         super.orderOut(sender)
+        if shouldHide { application.hide() }
+    }
+
+    private func prepareToDismiss() -> Bool {
+        clearPendingOpening()
+        removeEventMonitors()
+        let hasVisibleWindows = NSApp.windows.contains {
+            $0 !== self && $0.isVisible && $0.canBecomeKey
+        }
+        let shouldHide = PanelDismissalPolicy.shouldHideApplication(
+            activatedForPanel: activatedApplicationForPanel, hasVisibleWindows: hasVisibleWindows,
+            openingAnotherWindow: openingAnotherWindow
+        )
+        // Clear before calling AppKit, which can reenter through orderOut/resignKey.
+        activatedApplicationForPanel = false
+        openingAnotherWindow = false
+        return shouldHide
     }
 
     override func performClose(_ sender: Any?) {
@@ -517,6 +583,8 @@ final class LiquidGlassMenuPanel: NSPanel, NSMenuDelegate {
 
     private func configureKeyLoop() {
         autorecalculatesKeyViewLoop = false
+        // Seed AppKit's first-display loop discovery; show still requests focus explicitly.
+        initialFirstResponder = nowPlayingCard.playButton
         let controls = keyboardControls
         for index in controls.indices {
             controls[index].nextKeyView = controls[(index + 1) % controls.count]
@@ -532,9 +600,12 @@ final class LiquidGlassMenuPanel: NSPanel, NSMenuDelegate {
         else if control is NSSwitch { kind = .toggle }
         else if control is NSButton { kind = .button }
         else { kind = .none }
-        let action = PanelKeyboardAction.decide(control: kind, key: event.keyCode, modifiers: event.modifierFlags)
+        let action = PanelKeyboardAction.decide(
+            control: kind, key: event.keyCode, modifiers: event.modifierFlags, isARepeat: event.isARepeat
+        )
         switch action {
         case .passThrough: return false
+        case .consume: return true
         case .press: control.performClick(nil)
         case .openMenu: streamRow.chooser.performClick(nil)
         case .adjustVolume(let delta): volumeRow.changeValue(to: volumeRow.slider.doubleValue + delta)
