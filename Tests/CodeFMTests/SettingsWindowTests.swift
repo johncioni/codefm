@@ -6,7 +6,9 @@ import XCTest
 @MainActor
 final class SettingsWindowTests: XCTestCase {
     func test_controlsFollowChangesAndFailedHotkeyRegistration() throws {
-        let (controller, settings, _) = try makeWindow()
+        let registrar = TestHotkeyRegistrar()
+        registrar.succeeds = false
+        let (controller, settings, _) = try makeWindow(registrar: registrar)
         defer { controller.close() }
         let play = try button("Start playing when Code FM launches", in: controller)
         let hotkey = try button("Enable global play/pause hotkey", in: controller)
@@ -24,11 +26,6 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertEqual(shortcut.title, "⌃⌥Return")
         XCTAssertTrue(shortcut.isEnabled)
 
-        // The registration boundary reports failure by turning the preference off.
-        let observer = FailedHotkeyRegistration(settings: settings)
-        NotificationCenter.default.addObserver(observer, selector: #selector(FailedHotkeyRegistration.fail),
-                                               name: .codeFMHotkeyConfigChanged, object: nil)
-        defer { NotificationCenter.default.removeObserver(observer) }
         shortcut.performClick(nil)
         let event = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
@@ -37,9 +34,86 @@ final class SettingsWindowTests: XCTestCase {
         ))
         recorder.keyDown(with: event)
         XCTAssertEqual(hotkey.state, .off)
-        XCTAssertFalse(recorder.isEnabled)
-        XCTAssertFalse(shortcut.isEnabled)
+        XCTAssertTrue(shortcut.isEnabled)
         XCTAssertEqual(shortcut.title, "⇧⌘Space")
+        shortcut.performClick(nil)
+        recorder.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.control],
+            timestamp: 0, windowNumber: 0, context: nil, characters: "\r",
+            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        )))
+        XCTAssertEqual(settings.hotkey, HotkeyShortcut(keyCode: 36, modifiers: 4096))
+        XCTAssertFalse(settings.globalHotkeyEnabled)
+        XCTAssertEqual(registrar.attempts, [HotkeyShortcut(keyCode: 49, modifiers: 768)])
+    }
+
+    func test_toggleRecordingEnablesOnlyAfterSuccessfulRegistration() throws {
+        for succeeds in [true, false] {
+            let registrar = TestHotkeyRegistrar()
+            registrar.succeeds = succeeds
+            let (controller, settings, _) = try makeWindow(registrar: registrar)
+            defer { controller.close() }
+            let toggle = try button("Enable global play/pause hotkey", in: controller)
+            let recorder = try recorder(in: controller)
+            toggle.performClick(nil)
+            XCTAssertTrue(recorder.isRecording)
+            XCTAssertFalse(settings.globalHotkeyEnabled)
+            XCTAssertEqual(registrar.attempts, [])
+            recorder.keyDown(with: try keyEvent(36, modifiers: .control))
+            let shortcut = HotkeyShortcut(keyCode: 36, modifiers: 4096)
+            XCTAssertEqual(settings.hotkey, shortcut)
+            XCTAssertEqual(registrar.attempts, [shortcut])
+            XCTAssertEqual(settings.globalHotkeyEnabled, succeeds)
+            XCTAssertEqual(toggle.state, succeeds ? .on : .off)
+            XCTAssertEqual(registrar.active, succeeds ? shortcut : nil)
+        }
+    }
+
+    func test_configureWithoutShortcutRecordsWithoutEnabling() throws {
+        let registrar = TestHotkeyRegistrar()
+        let (controller, settings, _) = try makeWindow(registrar: registrar)
+        defer { controller.close() }
+        controller.recordHotkeyIfNeeded()
+        let recorder = try recorder(in: controller)
+        XCTAssertTrue(recorder.isRecording)
+        recorder.keyDown(with: try keyEvent(36, modifiers: .command))
+        XCTAssertEqual(settings.hotkey, HotkeyShortcut(keyCode: 36, modifiers: 256))
+        XCTAssertFalse(settings.globalHotkeyEnabled)
+        XCTAssertEqual(registrar.attempts, [])
+    }
+
+    func test_recordingSuspendsActiveHotkeyAndRestoresItOnEveryExit() throws {
+        for exit in ["record", "escape", "focus", "deactivate", "close", "registrationFailure"] {
+            let registrar = TestHotkeyRegistrar()
+            let (controller, settings, _) = try makeWindow(registrar: registrar)
+            defer { controller.close() }
+            let saved = HotkeyShortcut(keyCode: 36, modifiers: 4096)
+            settings.hotkey = saved
+            try button("Enable global play/pause hotkey", in: controller).performClick(nil)
+            XCTAssertEqual(registrar.active, saved)
+            let recorder = try recorder(in: controller)
+            try XCTUnwrap(recorder.subviews.compactMap { $0 as? NSButton }.first).performClick(nil)
+            XCTAssertTrue(recorder.isRecording)
+            XCTAssertNil(registrar.active, "\(exit): the active combination must reach the recorder")
+            XCTAssertTrue(settings.globalHotkeyEnabled)
+            switch exit {
+            case "record": recorder.keyDown(with: try keyEvent(36, modifiers: .control))
+            case "escape": recorder.keyDown(with: try keyEvent(53, modifiers: []))
+            case "focus": XCTAssertTrue(recorder.resignFirstResponder())
+            case "deactivate":
+                controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification,
+                                                          object: controller.window))
+            case "close": controller.close()
+            default:
+                registrar.succeeds = false
+                recorder.keyDown(with: try keyEvent(36, modifiers: .control))
+            }
+            XCTAssertFalse(recorder.isRecording)
+            XCTAssertEqual(registrar.attempts, [saved, saved])
+            XCTAssertEqual(settings.hotkey, saved)
+            XCTAssertEqual(settings.globalHotkeyEnabled, exit != "registrationFailure")
+            XCTAssertEqual(registrar.active, exit == "registrationFailure" ? nil : saved)
+        }
     }
 
     func test_showWindowRereadsPreferences() throws {
@@ -77,22 +151,17 @@ final class SettingsWindowTests: XCTestCase {
         controller.showWindow(nil)
         hotkey.performClick(nil)
         XCTAssertTrue(recorder.isRecording)
-        XCTAssertTrue(recorder.isEnabled)
         XCTAssertFalse(settings.globalHotkeyEnabled)
         XCTAssertNil(settings.hotkey)
         XCTAssertEqual(hotkey.state, .off)
         controller.close()
         XCTAssertFalse(recorder.isRecording)
-        XCTAssertFalse(recorder.isEnabled)
         XCTAssertFalse(settings.globalHotkeyEnabled)
         XCTAssertNil(settings.hotkey)
     }
 
     func test_openingSectionsScrollsTheirHeadingsIntoView() throws {
-        _ = NSApplication.shared
-        let catalog = try StreamCatalog.loadBundled()
-        let player = StreamPlayer(initialStream: catalog.streams[0], sourceFactory: { _ in SettingsTestSource() })
-        let controller = SettingsWindow(catalog: catalog, settings: Settings(), player: player)
+        let (controller, _, _) = try makeWindow()
         let scroll = try XCTUnwrap(controller.window?.contentView as? NSScrollView)
         let document = try XCTUnwrap(scroll.documentView)
         defer { controller.close() }
@@ -119,7 +188,19 @@ final class SettingsWindowTests: XCTestCase {
         return try XCTUnwrap(descendants(of: content).compactMap { $0 as? NSButton }.first { $0.title == title })
     }
 
-    private func makeWindow() throws -> (SettingsWindow, Settings, UserDefaults) {
+    private func recorder(in controller: SettingsWindow) throws -> HotkeyRecorderView {
+        let content = try XCTUnwrap(controller.window?.contentView)
+        return try XCTUnwrap(descendants(of: content).compactMap { $0 as? HotkeyRecorderView }.first)
+    }
+
+    private func keyEvent(_ key: UInt16, modifiers: NSEvent.ModifierFlags) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+            timestamp: 0, windowNumber: 0, context: nil, characters: "\r",
+            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: key))
+    }
+
+    private func makeWindow(registrar: TestHotkeyRegistrar = TestHotkeyRegistrar()) throws
+        -> (SettingsWindow, Settings, UserDefaults) {
         _ = NSApplication.shared
         let suite = "CodeFM.SettingsWindowTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -128,15 +209,25 @@ final class SettingsWindowTests: XCTestCase {
         settings.registerDefaults()
         let catalog = try StreamCatalog.loadBundled()
         let player = StreamPlayer(initialStream: catalog.streams[0], sourceFactory: { _ in SettingsTestSource() })
-        return (SettingsWindow(catalog: catalog, settings: settings, player: player), settings, defaults)
+        let registration = HotkeyRegistration(settings: settings, register: registrar.register,
+                                              unregister: registrar.unregister)
+        return (SettingsWindow(catalog: catalog, settings: settings, player: player,
+                               hotkeyRegistration: registration), settings, defaults)
     }
 }
 
-private final class FailedHotkeyRegistration: NSObject {
-    let settings: Settings
-    init(settings: Settings) { self.settings = settings }
-    @objc func fail() { settings.globalHotkeyEnabled = false }
-    deinit { NotificationCenter.default.removeObserver(self) }
+private final class TestHotkeyRegistrar {
+    var succeeds = true
+    var active: HotkeyShortcut?
+    var attempts: [HotkeyShortcut] = []
+
+    func register(_ shortcut: HotkeyShortcut) -> Bool {
+        attempts.append(shortcut)
+        active = succeeds ? shortcut : nil
+        return succeeds
+    }
+
+    func unregister() { active = nil }
 }
 
 private final class SettingsTestSource: StreamSource {

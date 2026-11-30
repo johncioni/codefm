@@ -11,6 +11,15 @@ final class StatusBarController: NSObject {
     private var settingsWindowController: SettingsWindow?
     private var spinnerView: NSProgressIndicator?
     private var liquidGlassPanel: LiquidGlassMenuPanel?
+    private lazy var hotkeyRegistration = HotkeyRegistration(
+        settings: .shared,
+        register: { [weak self] shortcut in
+            HotkeyManager.shared.register(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers) { [weak self] in
+                self?.streamPlayer.togglePlayback()
+            }
+        },
+        unregister: { HotkeyManager.shared.unregister() }
+    )
 
     init(streamPlayer: StreamPlayer, catalog: StreamCatalog, isLaunchStreamProvisional: Bool) {
         self.streamPlayer = streamPlayer
@@ -52,13 +61,6 @@ final class StatusBarController: NSObject {
 
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handleHotkeyConfigChanged),
-            name: .codeFMHotkeyConfigChanged,
-            object: nil
-        )
-
-        NotificationCenter.default.addObserver(
-            self,
             selector: #selector(handleOpenSettingsLibrary),
             name: .codeFMOpenSettingsLibrary,
             object: nil
@@ -89,15 +91,6 @@ final class StatusBarController: NSObject {
             streamPlayer.prefetch()
             liquidGlassPanel?.updatePlayerState(streamPlayer.state)
         }
-    }
-
-    @objc private func handleHotkeyConfigChanged(_ notification: Notification) {
-        if Settings.shared.globalHotkeyEnabled || notification.userInfo?["enableHotkey"] as? Bool == true {
-            registerCurrentHotkey()
-        } else {
-            HotkeyManager.shared.unregister()
-        }
-        liquidGlassPanel?.syncState()
     }
 
     func applyUpdatedCatalog(_ updated: StreamCatalog) {
@@ -165,14 +158,10 @@ final class StatusBarController: NSObject {
             }
             panel.onShowAbout = { [weak self] in self?.showAbout() }
             panel.onShowWhatsNew = { [weak self] in self?.showWhatsNew() }
-            panel.onConfigureHotkey = { [weak self] in self?.configureHotkey() }
+            panel.onConfigureHotkey = { [weak self] enable in self?.configureHotkey(enablingHotkey: enable) }
             panel.onHotkeyEnabledChanged = { [weak self] in
                 guard let self else { return }
-                if Settings.shared.globalHotkeyEnabled {
-                    self.registerCurrentHotkey()
-                } else {
-                    HotkeyManager.shared.unregister()
-                }
+                self.hotkeyRegistration.setEnabled(Settings.shared.globalHotkeyEnabled)
             }
             liquidGlassPanel = panel
         }
@@ -200,9 +189,9 @@ final class StatusBarController: NSObject {
         }
     }
 
-    @objc private func configureHotkey() {
+    private func configureHotkey(enablingHotkey: Bool) {
         openSettingsWindow(section: .general)
-        settingsWindowController?.recordHotkeyIfNeeded()
+        settingsWindowController?.recordHotkeyIfNeeded(enablingHotkey: enablingHotkey)
     }
 
     private func openStreamLibrary() {
@@ -211,7 +200,8 @@ final class StatusBarController: NSObject {
 
     func openSettingsWindow(section: SettingsSection) {
         if settingsWindowController == nil {
-            let win = SettingsWindow(catalog: catalog, settings: .shared, player: streamPlayer)
+            let win = SettingsWindow(catalog: catalog, settings: .shared, player: streamPlayer,
+                                     hotkeyRegistration: hotkeyRegistration)
             win.onPlayStream = { [weak self] stream in
                 guard let self else { return }
                 self.isLaunchStreamProvisional = false
@@ -246,21 +236,7 @@ final class StatusBarController: NSObject {
 
     @discardableResult
     func registerCurrentHotkey() -> Bool {
-        guard let hotkey = Settings.shared.hotkey else {
-            HotkeyManager.shared.unregister()
-            Settings.shared.globalHotkeyEnabled = false
-            return false
-        }
-        let didRegister = HotkeyManager.shared.register(
-            keyCode: hotkey.keyCode,
-            modifiers: hotkey.modifiers
-        ) { [weak self] in
-            self?.streamPlayer.togglePlayback()
-        }
-
-        Settings.shared.globalHotkeyEnabled = didRegister
-
-        return didRegister
+        hotkeyRegistration.setEnabled(true)
     }
 
     // MARK: - Icon

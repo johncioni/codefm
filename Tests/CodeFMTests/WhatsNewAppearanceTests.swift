@@ -10,6 +10,7 @@ final class WhatsNewAppearanceTests: XCTestCase {
         defer { window.close() }
         let scroll = try XCTUnwrap(window.contentView?.subviews.compactMap { $0 as? NSScrollView }.first)
         let card = try XCTUnwrap(scroll.documentView?.subviews.first)
+        XCTAssertTrue(card.wantsUpdateLayer)
         for name in [NSAppearance.Name.aqua, .darkAqua, .aqua] {
             window.appearance = try XCTUnwrap(NSAppearance(named: name))
             card.viewDidChangeEffectiveAppearance()

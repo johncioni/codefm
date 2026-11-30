@@ -9,6 +9,7 @@ enum SettingsSection {
 final class SettingsWindow: NSWindowController, NSWindowDelegate {
     private var catalog: StreamCatalog
     private let settings: Settings
+    private let hotkeyRegistration: HotkeyRegistration
     private weak var player: StreamPlayer?
 
     private var contentStack: NSStackView!
@@ -26,9 +27,10 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     var onSetDefaultStream: ((String?) -> Void)?       // nil = clear (use catalog default)
     var onPlayStream: ((Stream) -> Void)?
 
-    init(catalog: StreamCatalog, settings: Settings, player: StreamPlayer) {
+    init(catalog: StreamCatalog, settings: Settings, player: StreamPlayer, hotkeyRegistration: HotkeyRegistration) {
         self.catalog = catalog
         self.settings = settings
+        self.hotkeyRegistration = hotkeyRegistration
         self.player = player
 
         let window = NSWindow(
@@ -59,8 +61,8 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         super.showWindow(sender)
     }
 
-    func recordHotkeyIfNeeded() {
-        if settings.hotkey == nil { hotkeyRecorder.beginRecording(enablingHotkey: true) }
+    func recordHotkeyIfNeeded(enablingHotkey: Bool = false) {
+        if settings.hotkey == nil { hotkeyRecorder.beginRecording(enablingHotkey: enablingHotkey) }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -314,8 +316,11 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         generalStack.addArrangedSubview(hotkeyEnabledCheckbox)
 
         hotkeyRecorder = HotkeyRecorderView(settings: settings)
-        hotkeyRecorder.onRecordingEnded = { [weak self] in self?.refreshControls() }
-        hotkeyRecorder.isEnabled = settings.globalHotkeyEnabled
+        hotkeyRecorder.onRecordingBegan = { [weak self] in self?.hotkeyRegistration.beginRecording() }
+        hotkeyRecorder.onRecordingEnded = { [weak self] enable in
+            self?.hotkeyRegistration.endRecording(enablingHotkey: enable)
+            self?.refreshControls()
+        }
         generalStack.addArrangedSubview(hotkeyRecorder)
     }
 
@@ -335,19 +340,15 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             hotkeyRecorder.beginRecording(enablingHotkey: true)
             return
         }
-        settings.globalHotkeyEnabled = (sender.state == .on)
-        hotkeyRecorder.isEnabled = settings.globalHotkeyEnabled
-        NotificationCenter.default.post(name: .codeFMHotkeyConfigChanged, object: nil)
-        // The controller may flip it back off if registration failed — mirror that.
+        hotkeyRegistration.setEnabled(sender.state == .on)
+        // Registration may fail — mirror the actual enabled state.
         sender.state = settings.globalHotkeyEnabled ? .on : .off
-        hotkeyRecorder.isEnabled = settings.globalHotkeyEnabled
     }
 
     @objc private func refreshControls() {
         playAtStartCheckbox.state = settings.playAtStart ? .on : .off
         loginItemCheckbox.state = LoginItemManager.shared.isEnabled ? .on : .off
         hotkeyEnabledCheckbox.state = settings.globalHotkeyEnabled ? .on : .off
-        hotkeyRecorder.isEnabled = settings.globalHotkeyEnabled || hotkeyRecorder.isRecording
         hotkeyRecorder.refreshTitle()
         randomOnLaunchCheckbox.state =
             settings.defaultStreamId == DefaultStreamResolver.randomSentinel ? .on : .off

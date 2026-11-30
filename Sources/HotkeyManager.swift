@@ -127,7 +127,45 @@ final class HotkeyManager {
         guard result == noErr, length > 0 else { return nil }
         let name = String(utf16CodeUnits: characters, count: length)
         guard !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
-        return name.uppercased()
+        let uppercased = name.uppercased()
+        return uppercased.count == name.count ? uppercased : name
+    }
+}
+
+/// Keeps the saved enabled state while Carbon registration is suspended for recording.
+final class HotkeyRegistration {
+    private let settings: Settings
+    private let register: (HotkeyShortcut) -> Bool
+    private let unregister: () -> Void
+    private var isRecording = false
+
+    init(settings: Settings, register: @escaping (HotkeyShortcut) -> Bool, unregister: @escaping () -> Void) {
+        self.settings = settings
+        self.register = register
+        self.unregister = unregister
+    }
+
+    @discardableResult
+    func setEnabled(_ enabled: Bool) -> Bool {
+        guard !isRecording else {
+            settings.globalHotkeyEnabled = enabled
+            return false
+        }
+        unregister()
+        let didRegister = enabled && settings.hotkey.map(register) == true
+        settings.globalHotkeyEnabled = didRegister
+        return didRegister
+    }
+
+    func beginRecording() {
+        isRecording = true
+        unregister()
+    }
+
+    func endRecording(enablingHotkey: Bool) {
+        guard isRecording else { return }
+        isRecording = false
+        setEnabled(enablingHotkey || settings.globalHotkeyEnabled)
     }
 }
 

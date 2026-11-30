@@ -42,6 +42,20 @@ final class HotkeySettingsTests: XCTestCase {
         }
     }
 
+    func test_storedShiftAndOptionShortcutsSurviveMigrationWhetherEnabledOrDisabled() throws {
+        for enabled in [true, false] {
+            for modifiers in [UInt32(shiftKey), UInt32(optionKey)] {
+                let (settings, defaults, _) = try preferences()
+                defaults.set(enabled, forKey: "globalHotkeyEnabled")
+                defaults.set(49, forKey: "hotkeyKeyCode")
+                defaults.set(Int(modifiers), forKey: "hotkeyModifiers")
+                settings.registerDefaults()
+                XCTAssertEqual(settings.hotkey, HotkeyShortcut(keyCode: 49, modifiers: modifiers))
+                XCTAssertEqual(settings.globalHotkeyEnabled, enabled)
+            }
+        }
+    }
+
     func test_shiftAndOptionAloneDoNotReplaceShortcut() throws {
         for modifiers: NSEvent.ModifierFlags in [[], .shift, .option, [.shift, .option]] {
             let (settings, defaults, _) = try preferences()
@@ -110,7 +124,8 @@ final class HotkeySettingsTests: XCTestCase {
     func test_printableNamesComeFromKeyboardLayout() throws {
         let cases: [(String, UInt32, String)] = [
             ("com.apple.keylayout.US", 0, "A"), ("com.apple.keylayout.French", 0, "Q"),
-            ("com.apple.keylayout.US", 33, "["), ("com.apple.keylayout.US", 42, "\\")
+            ("com.apple.keylayout.US", 33, "["), ("com.apple.keylayout.US", 42, "\\"),
+            ("com.apple.keylayout.German", 27, "ß")
         ]
         for (identifier, key, name) in cases {
             let filter = [kTISPropertyInputSourceID: identifier] as CFDictionary

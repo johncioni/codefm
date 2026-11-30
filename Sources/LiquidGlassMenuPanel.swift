@@ -45,7 +45,7 @@ final class LiquidGlassMenuPanel: NSPanel {
 
     var onShowAbout: (() -> Void)?
     var onShowWhatsNew: (() -> Void)?
-    var onConfigureHotkey: (() -> Void)?
+    var onConfigureHotkey: ((Bool) -> Void)?  // true only for the enable toggle's first recording
     var onHotkeyEnabledChanged: (() -> Void)?
 
     // Panel geometry
@@ -221,7 +221,7 @@ final class LiquidGlassMenuPanel: NSPanel {
             if !Settings.shared.globalHotkeyEnabled, Settings.shared.hotkey == nil {
                 self?.enableHotkeyToggle.isOn = false
                 self?.close()
-                self?.onConfigureHotkey?()
+                self?.onConfigureHotkey?(true)
                 return
             }
             Settings.shared.globalHotkeyEnabled.toggle()
@@ -233,7 +233,7 @@ final class LiquidGlassMenuPanel: NSPanel {
 
         configureHotkeyRow.onClick = { [weak self] in
             self?.close()
-            self?.onConfigureHotkey?()
+            self?.onConfigureHotkey?(false)
         }
 
         aboutRow.onClick = { [weak self] in

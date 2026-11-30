@@ -3,19 +3,16 @@ import Carbon
 
 /// Compact key-capture widget for the Settings window's General section.
 /// Click the button → it becomes first responder; the next modified key combo is
-/// written to `Settings.hotkey` and a
-/// `.codeFMHotkeyConfigChanged` notification is posted.
+/// written to `Settings.hotkey`. The owning window suspends registration for
+/// the recording session and restores it when recording ends.
 final class HotkeyRecorderView: NSView {
     private let label = NSTextField(labelWithString: "Global Hotkey:")
     private let shortcutButton = NSButton()
     private(set) var isRecording = false
     private var enableAfterRecording = false
     private let settings: Settings
-    var onRecordingEnded: (() -> Void)?
-
-    var isEnabled: Bool = true {
-        didSet { shortcutButton.isEnabled = isEnabled }
-    }
+    var onRecordingBegan: (() -> Void)?
+    var onRecordingEnded: ((Bool) -> Void)?
 
     init(settings: Settings) {
         self.settings = settings
@@ -61,11 +58,12 @@ final class HotkeyRecorderView: NSView {
     }
 
     func beginRecording(enablingHotkey: Bool = false) {
+        guard !isRecording else { return }
         enableAfterRecording = enablingHotkey
         isRecording = true
-        isEnabled = true
+        onRecordingBegan?()
         refreshTitle()
-        window?.makeFirstResponder(self)
+        if let window, !window.makeFirstResponder(self) { cancelRecording() }
     }
 
     func cancelRecording() {
@@ -73,7 +71,7 @@ final class HotkeyRecorderView: NSView {
         isRecording = false
         enableAfterRecording = false
         refreshTitle()
-        onRecordingEnded?()
+        onRecordingEnded?(false)
     }
 
     override var acceptsFirstResponder: Bool { true }
@@ -110,12 +108,6 @@ final class HotkeyRecorderView: NSView {
         enableAfterRecording = false
         settings.hotkey = HotkeyShortcut(keyCode: keyCode, modifiers: carbonMods)
         refreshTitle()
-        NotificationCenter.default.post(name: .codeFMHotkeyConfigChanged, object: nil,
-                                        userInfo: ["enableHotkey": enable])
-        onRecordingEnded?()
+        onRecordingEnded?(enable)
     }
-}
-
-extension Notification.Name {
-    static let codeFMHotkeyConfigChanged = Notification.Name("CodeFMHotkeyConfigChanged")
 }

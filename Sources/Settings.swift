@@ -88,7 +88,7 @@ final class Settings {
             guard let keyCode = uint32Value(forKey: Keys.hotkeyKeyCode),
                   let rawModifiers = uint32Value(forKey: Keys.hotkeyModifiers) else { return nil }
             let modifiers = rawModifiers & Self.allowedHotkeyModifiers
-            guard HotkeyManager.isValidModifiers(modifiers) else { return nil }
+            guard modifiers != 0 else { return nil }
             return HotkeyShortcut(keyCode: keyCode, modifiers: modifiers)
         }
         set {
