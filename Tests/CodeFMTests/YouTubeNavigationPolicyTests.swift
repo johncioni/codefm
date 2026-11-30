@@ -36,11 +36,15 @@ final class YouTubeNavigationPolicyTests: XCTestCase {
         }
     }
 
-    func test_aboutBlankIsCancelledInEveryContext() {
-        for mainFrame in [false, true] {
+    func test_blankAndSrcdocDocumentsAreAllowedOnlyInSubframes() {
+        for url in ["about:blank", "about:srcdoc"] {
             for initialLoad in [false, true] {
-                XCTAssertEqual(policy("about:blank", mainFrame: mainFrame, initialLoad: initialLoad), .cancel)
+                XCTAssertEqual(policy(url, mainFrame: true, initialLoad: initialLoad), .cancel)
+                XCTAssertEqual(policy(url, initialLoad: initialLoad), .allow)
             }
+        }
+        for url in ["about:config", "about:blank.example.com", "about:srcdoc/other"] {
+            XCTAssertEqual(policy(url), .cancel, url)
         }
     }
 

@@ -5,6 +5,115 @@ import XCTest
 
 final class YouTubeStreamSourceTests: XCTestCase {
     @MainActor
+    func test_notLiveWithoutFallbackGoesOfflineWithoutPublishingPlaying() async {
+        var views: [SilentWebView] = []
+        let source = makeSource { views.append($0) }
+        defer { source.dispose() }
+        var states: [PlayerState] = []
+        source.onStateChange = { states.append($0) }
+        source.play()
+        source.handlePlayerMessage(["type": "ready"], from: views[0])
+        source.handlePlayerMessage(["type": "notLive"], from: views[0])
+        XCTAssertEqual(source.state, .offline)
+        XCTAssertEqual(states, [.loading, .offline])
+        XCTAssertNil(views[0].window)
+        source.handlePlayerMessage(["type": "state", "state": "playing"], from: views[0])
+        XCTAssertEqual(states, [.loading, .offline])
+    }
+
+    @MainActor
+    func test_notLiveStopsArchiveAndUsesChannelFallback() async {
+        for resolvedId: String? in [nil, "newvideo123"] {
+            var views: [SilentWebView] = []
+            var completion: ((String?) -> Void)?
+            var lookups = 0
+            let source = makeSource(liveFallback: true, resolver: { _, callback in
+                lookups += 1
+                completion = callback
+            }) { views.append($0) }
+            defer { source.dispose() }
+            var states: [PlayerState] = []
+            source.onStateChange = { states.append($0) }
+            source.play()
+            source.handlePlayerMessage(["type": "ready"], from: views[0])
+            source.handlePlayerMessage(["type": "notLive"], from: views[0])
+            XCTAssertEqual(lookups, 1)
+            XCTAssertEqual(views[0].scripts.last, "window.CodeFMPlayer && window.CodeFMPlayer.stop();")
+            source.handlePlayerMessage(["type": "state", "state": "stopped", "reason": "command"], from: views[0])
+            source.handlePlayerMessage(["type": "state", "state": "stopped", "reason": "cued"], from: views[0])
+            XCTAssertEqual(states, [.loading])
+            XCTAssertFalse(source.isPausedByPlayer)
+            completion?(resolvedId)
+            if resolvedId != nil {
+                XCTAssertEqual(views.count, 2)
+                guard views.count == 2 else { continue }
+                source.handlePlayerMessage(["type": "ready"], from: views[1])
+                XCTAssertEqual(views[1].scripts.last, "window.CodeFMPlayer && window.CodeFMPlayer.play();")
+                source.handlePlayerMessage(["type": "state", "state": "playing"], from: views[1])
+                XCTAssertEqual(states, [.loading, .playing])
+            } else {
+                XCTAssertEqual(states, [.loading, .offline])
+            }
+        }
+    }
+
+    @MainActor
+    func test_quickStopThenPlayIgnoresCueAndCommandStopsInEitherOrder() async {
+        for cueBeforePlay in [false, true] {
+            var views: [SilentWebView] = []
+            let source = makeSource { views.append($0) }
+            defer { source.dispose() }
+            source.play()
+            source.handlePlayerMessage(["type": "ready"], from: views[0])
+            source.handlePlayerMessage(["type": "state", "state": "playing"], from: views[0])
+            source.stop()
+            let cued: [String: Any] = ["type": "state", "state": "stopped", "reason": "cued"]
+            if cueBeforePlay { source.handlePlayerMessage(cued, from: views[0]) }
+            var states: [PlayerState] = []
+            source.onStateChange = { states.append($0) }
+            source.play()
+            source.handlePlayerMessage(["type": "state", "state": "stopped", "reason": "command"], from: views[0])
+            source.handlePlayerMessage(cued, from: views[0])
+            XCTAssertEqual(source.state, .loading)
+            XCTAssertEqual(states, [.loading])
+            XCTAssertFalse(source.isPausedByPlayer)
+            source.handlePlayerMessage(["type": "state", "state": "playing"], from: views[0])
+            source.handlePlayerMessage(cued, from: views[0])
+            XCTAssertEqual(source.state, .playing)
+            XCTAssertEqual(states, [.loading, .playing])
+            XCTAssertFalse(source.isPausedByPlayer)
+        }
+    }
+
+    @MainActor
+    func test_cuedStopDoesNotPreventPlaybackTimeout() async {
+        var views: [SilentWebView] = []
+        let source = makeSource { views.append($0) }
+        defer { source.dispose() }
+        source.play()
+        source.handlePlayerMessage(["type": "state", "state": "stopped", "reason": "cued"], from: views[0])
+        source.playbackTimedOut()
+        XCTAssertEqual(source.state, .offline)
+    }
+
+    @MainActor
+    func test_selfPauseStillStopsAndPreventsProcessExitAutoplay() async {
+        var views: [SilentWebView] = []
+        let source = makeSource { views.append($0) }
+        defer { source.dispose() }
+        source.play()
+        source.handlePlayerMessage(["type": "ready"], from: views[0])
+        source.handlePlayerMessage(["type": "state", "state": "playing"], from: views[0])
+        source.handlePlayerMessage(["type": "state", "state": "stopped"], from: views[0])
+        XCTAssertEqual(source.state, .stopped)
+        XCTAssertTrue(source.isPausedByPlayer)
+        source.webViewWebContentProcessDidTerminate(views[0])
+        XCTAssertEqual(views.count, 1)
+        XCTAssertNil(views[0].window)
+        XCTAssertEqual(source.state, .stopped)
+    }
+
+    @MainActor
     func test_navigationAllowanceIsConsumedAndRearmedOnlyForNewViews() async {
         var views: [SilentWebView] = []
         let source = makeSource { views.append($0) }

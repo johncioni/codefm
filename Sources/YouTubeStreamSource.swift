@@ -341,8 +341,16 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
             if shouldPlayWhenReady { playLoadedPlayer() }
         case "state":
             guard let stateName = message["state"] as? String else { return }
+            // A cue or an earlier stop command can finish after a new play request.
+            // Only a genuine player pause should end that request's active state.
+            if stateName == "stopped", isPlayRequested,
+               let reason = message["reason"] as? String, reason == "cued" || reason == "command" { return }
             updateState(named: stateName)
-        case "error", "ended":
+        case "error", "ended", "notLive":
+            if type == "notLive" {
+                // Silence the recording while the channel lookup is in flight.
+                evaluatePlayerScript("window.CodeFMPlayer && window.CodeFMPlayer.stop();")
+            }
             isPlayerReady = false
             loadFailed = true
             handleLoadFailure()
@@ -398,7 +406,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
             var player = null;
             var isReady = false;
             var isCued = false;
-            var pendingPlay = false;
+            var playWanted = false;
             var targetVolume = 100;
 
             function post(message) {
@@ -413,18 +421,17 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
 
             window.CodeFMPlayer = {
               play: function() {
-                pendingPlay = true;
+                playWanted = true;
                 post({ type: "state", state: "loading" });
                 if (!isReady || !player) { return; }
-                pendingPlay = false;
                 player.setVolume(targetVolume);
                 if (!isCued) { player.cueVideoById(videoId); isCued = true; }
                 player.playVideo();
               },
               stop: function() {
-                pendingPlay = false;
+                playWanted = false;
                 if (isReady && player) { player.stopVideo(); isCued = false; cuePlayer(); }
-                post({ type: "state", state: "stopped" });
+                post({ type: "state", state: "stopped", reason: "command" });
               },
               setVolume: function(percentage) {
                 targetVolume = Math.max(0, Math.min(100, Math.round(percentage)));
@@ -444,17 +451,26 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
                     player.setVolume(targetVolume);
                     isCued = true;
                     post({ type: "ready" });
-                    if (pendingPlay) { window.CodeFMPlayer.play(); }
+                    if (playWanted) { window.CodeFMPlayer.play(); }
                   },
                   onStateChange: function(event) {
                     switch (event.data) {
-                    case YT.PlayerState.PLAYING: post({ type: "state", state: "playing" }); break;
+                    case YT.PlayerState.PLAYING:
+                      const videoData = player.getVideoData();
+                      if (videoData && videoData.isLive === false) { post({ type: "notLive" }); }
+                      else { post({ type: "state", state: "playing" }); }
+                      break;
                     case YT.PlayerState.BUFFERING: post({ type: "state", state: "loading" }); break;
                     case YT.PlayerState.ENDED: isCued = false; post({ type: "ended" }); break;
-                    case YT.PlayerState.PAUSED: isCued = true; post({ type: "state", state: "stopped" }); break;
+                    case YT.PlayerState.PAUSED:
+                      playWanted = false;
+                      isCued = true;
+                      post({ type: "state", state: "stopped" });
+                      break;
                     case YT.PlayerState.CUED:
                       isCued = true;
-                      if (!pendingPlay) { post({ type: "state", state: "stopped" }); }
+                      if (playWanted) { player.playVideo(); }
+                      else { post({ type: "state", state: "stopped", reason: "cued" }); }
                       break;
                     }
                   },
@@ -478,6 +494,8 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
             let isPlayerDocument = url.absoluteString == playerOrigin || url.absoluteString == playerOrigin + "/"
             return isInitialLoad && isPlayerDocument ? .allow : .cancel
         }
+        // YouTube creates local empty frames before navigating to its embed.
+        if url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" { return .allow }
         guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return .cancel }
         // Only these domains and their subdomains may host player frames.
         let frameDomains = ["youtube.com", "youtube-nocookie.com", "googlevideo.com"]
