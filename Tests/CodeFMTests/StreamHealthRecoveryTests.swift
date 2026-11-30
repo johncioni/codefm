@@ -241,6 +241,24 @@ final class StreamHealthRecoveryTests: XCTestCase {
         XCTAssertEqual(monitor.unavailableIds, [])
     }
 
+    func test_loginRequiredPreservesHealthUnlessFallbackProvesLive() {
+        let login = #"{"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you’re not a bot"}}"#
+        let ended = #"{"playabilityStatus":{"status":"ERROR"}}"#
+        let live = #"{"playabilityStatus":{"status":"OK"},"isLive":true}"#
+        for initiallyUnavailable in [false, true] {
+            for pages in [[login], [login, ended], [ended, login], [login, live]] {
+                let loader = HealthRequestLoader()
+                let monitor = StreamHealthMonitor(loadRequest: loader.load)
+                if initiallyUnavailable { monitor.markUnavailable("youtube") }
+                monitor.recheck(youtube(fallback: pages.count == 2))
+                for (index, page) in pages.enumerated() { loader.complete(index, status: 200, body: page) }
+                let recovered = pages.last == live
+                XCTAssertEqual(monitor.unavailableIds, initiallyUnavailable && !recovered ? ["youtube"] : [])
+                XCTAssertEqual(monitor.noAnswerIds, recovered ? [] : ["youtube"])
+            }
+        }
+    }
+
     func test_consentOrBotPagePreservesHealthForWatchAndLiveFallback() {
         let blockedPage = "<html><title>Before you continue to YouTube</title><body>Accept cookies</body></html>"
         let ended = #"{"playabilityStatus":{"status":"ERROR"}}"#

@@ -9,11 +9,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Settings.shared.registerDefaults()
 
-        catalogRefreshScheduler = CatalogRefreshScheduler { [weak self] refreshed in
-            self?.applyCatalog(refreshed)
+        catalogRefreshScheduler = CatalogRefreshScheduler { [weak self] refreshed, trigger in
+            self?.applyCatalog(refreshed, trigger: trigger)
         }
-        let catalog = StreamCatalog.loadAtLaunch { [weak self] refreshed in
-            self?.applyCatalog(refreshed)
+        let catalog = StreamCatalog.loadAtLaunch { [weak self] refreshed, result in
+            self?.catalogRefreshScheduler?.launchRefreshCompleted(result)
+            self?.applyCatalog(refreshed, trigger: .launch)
         }
         StreamHealthMonitor.shared.checkAll(catalog: catalog)
 
@@ -48,8 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func applyCatalog(_ catalog: StreamCatalog) {
-        statusBarController?.applyUpdatedCatalog(catalog)
+    private func applyCatalog(_ catalog: StreamCatalog, trigger: CatalogRefreshTrigger) {
+        statusBarController?.applyUpdatedCatalog(catalog, trigger: trigger)
         StreamHealthMonitor.shared.checkUpdatedCatalog(catalog)
     }
 

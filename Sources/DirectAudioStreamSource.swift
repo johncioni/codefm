@@ -46,7 +46,7 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
         endAttempt()
         state = .loading
         startBufferTimer()
-        if isPlaylistURL(url) {
+        if PLSParser.requiresResolution(url) {
             resolveAndPlay()
         } else {
             startPlayback(with: url)
@@ -85,11 +85,6 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
     }
 
     // MARK: - Playlist resolution
-
-    private func isPlaylistURL(_ url: URL) -> Bool {
-        let path = url.path.lowercased()
-        return path.hasSuffix(".pls") || path.hasSuffix(".m3u")
-    }
 
     private func resolveAndPlay() {
         resolveGeneration += 1
@@ -199,6 +194,11 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
 }
 
 enum PLSParser {
+    static func requiresResolution(_ url: URL) -> Bool {
+        let path = url.path.lowercased()
+        return path.hasSuffix(".pls") || path.hasSuffix(".m3u")
+    }
+
     /// Returns the first usable stream URL from a PLS or M3U playlist body.
     static func firstStreamURL(in body: String) -> URL? {
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)

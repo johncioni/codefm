@@ -205,8 +205,7 @@ final class StreamHealthMonitor {
         loadRequest(request) { data, response, error in
             // Consent and bot-check pages can be HTTP 200 without any player data.
             if error == nil, (response as? HTTPURLResponse)?.statusCode == 200,
-               let data, let html = String(data: data, encoding: .utf8),
-               !html.contains("ytInitialPlayerResponse"), !html.contains("playabilityStatus") {
+               let data, let html = String(data: data, encoding: .utf8), Self.htmlHasNoStreamAnswer(html) {
                 completion(.noAnswer)
                 return
             }
@@ -214,12 +213,22 @@ final class StreamHealthMonitor {
         }
     }
 
+    private static func htmlHasNoStreamAnswer(_ html: String) -> Bool {
+        let missingPlayerData = !html.contains("ytInitialPlayerResponse") && !html.contains("playabilityStatus")
+        // A sign-in wall (including a bot check) does not establish stream health.
+        let loginRequired = html.range(
+            of: #""playabilityStatus"\s*:\s*\{[^}]*"status"\s*:\s*"LOGIN_REQUIRED""#,
+            options: .regularExpression
+        ) != nil
+        return missingPlayerData || loginRequired
+    }
+
     private func probeDirectAudio(stream: Stream, startedAt: Int, url: URL) {
         var request = URLRequest(url: url)
         request.timeoutInterval = 5
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         loadDirectRequest(request) { [weak self] data, response, error in
-            let result = ProbeResult.classifyDirectAudio(data: data, response: response, error: error)
+            let result = ProbeResult.classifyDirectAudio(url: url, data: data, response: response, error: error)
             self?.applyResult(stream, startedAt: startedAt, result: result)
         }
     }
@@ -316,18 +325,24 @@ enum ProbeResult: Equatable {
 /// URLSession serializes delegate callbacks; invalidation releases its delegate.
 final class BoundedAudioProbe: NSObject, URLSessionDataDelegate {
     private static let bodyLimit = 64 * 1024
+    private let url: URL
     private var body = Data()
     private var response: URLResponse?
     private var completion: StreamHealthMonitor.RequestCompletion?
 
-    private init(completion: @escaping StreamHealthMonitor.RequestCompletion) {
+    private init(url: URL, completion: @escaping StreamHealthMonitor.RequestCompletion) {
+        self.url = url
         self.completion = completion
     }
 
     static func load(_ request: URLRequest, configuration: URLSessionConfiguration = .ephemeral,
                      completion: @escaping StreamHealthMonitor.RequestCompletion) {
+        guard let url = request.url else {
+            completion(nil, nil, URLError(.badURL))
+            return
+        }
         configuration.timeoutIntervalForResource = 5
-        let delegate = BoundedAudioProbe(completion: completion)
+        let delegate = BoundedAudioProbe(url: url, completion: completion)
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         session.dataTask(with: request).resume()
     }
@@ -336,7 +351,7 @@ final class BoundedAudioProbe: NSObject, URLSessionDataDelegate {
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         self.response = response
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-              !ProbeResult.hasAudioHeaders(http) else {
+              (PLSParser.requiresResolution(url) || !ProbeResult.hasAudioHeaders(http)) else {
             completionHandler(.cancel)
             finish(session)
             return
@@ -347,10 +362,10 @@ final class BoundedAudioProbe: NSObject, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard completion != nil else { return }
         body.append(data.prefix(Self.bodyLimit - body.count))
-        if let text = String(data: body, encoding: .utf8), ProbeResult.hasPlaylistBody(text) {
+        if let text = String(data: body, encoding: .utf8), ProbeResult.hasPlaylistBody(text, url: url) {
             finish(session)
         } else if body.count == Self.bodyLimit {
-            // A truncated unrecognized body is not a definite negative answer.
+            // Classification distinguishes text error pages from unknown binary data.
             finish(session, error: URLError(.dataLengthExceedsMaximum))
         }
     }
@@ -377,15 +392,17 @@ extension ProbeResult {
             || response.allHeaderFields.keys.contains { String(describing: $0).lowercased().hasPrefix("icy-") }
     }
 
-    static func hasPlaylistBody(_ body: String) -> Bool {
-        body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U")
-            || PLSParser.firstStreamURL(in: body) != nil
+    static func hasPlaylistBody(_ body: String, url: URL) -> Bool {
+        if PLSParser.requiresResolution(url) { return PLSParser.firstStreamURL(in: body) != nil }
+        return body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U")
     }
 
-    static func classifyDirectAudio(data: Data?, response: URLResponse?, error: Error?) -> ProbeResult {
-        if error == nil, let http = response as? HTTPURLResponse, http.statusCode == 200, hasAudioHeaders(http) {
-            return .live
+    static func classifyDirectAudio(url: URL, data: Data?, response: URLResponse?, error: Error?) -> ProbeResult {
+        if let http = response as? HTTPURLResponse, http.statusCode == 200 {
+            if (error as? URLError)?.code == .dataLengthExceedsMaximum,
+               http.value(forHTTPHeaderField: "Content-Type")?.lowercased().hasPrefix("text/") == true { return .notLive }
+            if error == nil, !PLSParser.requiresResolution(url), hasAudioHeaders(http) { return .live }
         }
-        return classify(data: data, response: response, error: error, predicate: hasPlaylistBody)
+        return classify(data: data, response: response, error: error) { hasPlaylistBody($0, url: url) }
     }
 }

@@ -177,6 +177,17 @@ extension StreamCatalogTests {
         }
     }
 
+    private func isSupportedDirectAudioURL(_ url: URL) -> Bool {
+        url.host?.isEmpty == false && ["", "pls", "m3u", "m3u8"].contains(url.pathExtension.lowercased())
+    }
+
+    func test_strictCatalogAcceptsOnlySupportedDirectAudioPaths() {
+        for path in ["radio.pls", "radio.m3u", "radio.m3u8", "live", "RADIO.M3U?token=value"] {
+            XCTAssertTrue(isSupportedDirectAudioURL(URL(string: "https://example.com/\(path)")!), path)
+        }
+        XCTAssertFalse(isSupportedDirectAudioURL(URL(string: "https://example.com/radio.xspf")!))
+    }
+
     func test_shippedCatalogIsStrictlyValid() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -198,9 +209,8 @@ extension StreamCatalogTests {
                 XCTAssertEqual(channelURL.scheme?.lowercased(), "https")
             case let .directAudio(url):
                 XCTAssertEqual(url.scheme?.lowercased(), "https")
-                // PLS, M3U, HLS and plain HTTPS audio endpoints are supported.
-                // Extensions cannot distinguish extensionless Icecast streams.
-                XCTAssertFalse(url.host?.isEmpty ?? true)
+                // PLS, M3U, HLS and extensionless audio endpoints are supported.
+                XCTAssertTrue(isSupportedDirectAudioURL(url))
             }
         }
     }
@@ -226,6 +236,39 @@ extension StreamCatalogTests {
         try [catalogData([]), catalogData([["id": "broken"]]), catalogData([entry()], version: 2)]
     }
 
+    func test_launchResponseDeterminesImmediateNetworkRecoveryEligibility() throws {
+        let data = try catalogData([entry()])
+        let updated = try StreamCatalog.decode(from: data)
+        for status in [nil, 200, 503] as [Int?] {
+            try withCache { cacheURL in
+                let center = NotificationCenter()
+                var fetches = 0
+                let scheduler = CatalogRefreshScheduler(notificationCenter: center,
+                    now: { Date(timeIntervalSince1970: 0) }, refresh: { done in
+                        fetches += 1
+                        done(.answered(updated))
+                    }, onUpdate: { _, _ in })
+                let completed = expectation(description: "launch response recorded")
+                _ = StreamCatalog.loadAtLaunch(cacheURL: cacheURL, fetch: { request, done in
+                    fetches += 1
+                    let response = status.flatMap {
+                        HTTPURLResponse(url: request.url!, statusCode: $0, httpVersion: nil, headerFields: nil)
+                    }
+                    done(response == nil ? nil : data, response)
+                }) { _, result in
+                    XCTAssertEqual(result, status == nil ? .noAnswer : .answered(status == 200 ? updated : nil))
+                    scheduler.launchRefreshCompleted(result)
+                    completed.fulfill()
+                }
+                wait(for: [completed], timeout: 2)
+                center.post(name: .codeFMNetworkCameBack, object: nil)
+                XCTAssertEqual(fetches, status == nil ? 2 : 1)
+                center.post(name: .codeFMNetworkCameBack, object: nil)
+                XCTAssertEqual(fetches, status == nil ? 2 : 1)
+            }
+        }
+    }
+
     func test_rejectedCachesFallBackToBundleAndFailedRefreshKeepsIt() throws {
         let bundled = try StreamCatalog.loadBundled()
         for data in try rejectedCatalogs() {
@@ -233,7 +276,8 @@ extension StreamCatalogTests {
                 try data.write(to: cacheURL)
                 try FileManager.default.setAttributes([.modificationDate: Date.distantFuture], ofItemAtPath: cacheURL.path)
                 let refreshed = expectation(description: "failed refresh retains bundle")
-                let catalog = StreamCatalog.loadAtLaunch(cacheURL: cacheURL, fetch: response(data)) { updated in
+                let catalog = StreamCatalog.loadAtLaunch(cacheURL: cacheURL, fetch: response(data)) { updated, result in
+                    XCTAssertEqual(result, .answered(nil))
                     XCTAssertEqual(updated.streams.map(\.id), bundled.streams.map(\.id))
                     refreshed.fulfill()
                 }
@@ -250,7 +294,7 @@ extension StreamCatalogTests {
                 try original.write(to: cacheURL)
                 let refreshed = expectation(description: "rejected refresh")
                 StreamCatalog.refreshRemoteInBackground(cacheURL: cacheURL, fetch: response(data)) { updated in
-                    XCTAssertNil(updated)
+                    XCTAssertEqual(updated, .answered(nil))
                     refreshed.fulfill()
                 }
                 wait(for: [refreshed], timeout: 2)
@@ -258,7 +302,7 @@ extension StreamCatalogTests {
                 try FileManager.default.removeItem(at: cacheURL)
                 let uncached = expectation(description: "rejected refresh creates no cache")
                 StreamCatalog.refreshRemoteInBackground(cacheURL: cacheURL, fetch: response(data)) { updated in
-                    XCTAssertNil(updated)
+                    XCTAssertEqual(updated, .answered(nil))
                     uncached.fulfill()
                 }
                 wait(for: [uncached], timeout: 2)
@@ -272,14 +316,15 @@ extension StreamCatalogTests {
         try withCache { cacheURL in
             let refreshed = expectation(description: "valid refresh")
             StreamCatalog.refreshRemoteInBackground(cacheURL: cacheURL, fetch: response(data)) { updated in
-                XCTAssertEqual(updated?.streams.map(\.id), ["good"])
+                XCTAssertEqual(updated.catalog?.streams.map(\.id), ["good"])
                 refreshed.fulfill()
             }
             wait(for: [refreshed], timeout: 2)
             XCTAssertEqual(try Data(contentsOf: cacheURL), data)
             try FileManager.default.setAttributes([.modificationDate: Date.distantFuture], ofItemAtPath: cacheURL.path)
             let retained = expectation(description: "failed refresh retains cache")
-            let catalog = StreamCatalog.loadAtLaunch(cacheURL: cacheURL, fetch: response(data, status: 500)) { updated in
+            let catalog = StreamCatalog.loadAtLaunch(cacheURL: cacheURL, fetch: response(data, status: 500)) { updated, result in
+                XCTAssertEqual(result, .answered(nil))
                 XCTAssertEqual(updated.streams.map(\.id), ["good"])
                 retained.fulfill()
             }
