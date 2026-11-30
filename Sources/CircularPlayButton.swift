@@ -1,7 +1,6 @@
 import AppKit
 
-final class CircularPlayButton: NSControl {
-    private let imageView = NSImageView()
+final class CircularPlayButton: PanelActionButton {
     private var currentSymbol: String = "play.fill"
     private static let symbolConfig = NSImage.SymbolConfiguration(pointSize: 14, weight: .bold)
 
@@ -15,18 +14,18 @@ final class CircularPlayButton: NSControl {
         layer?.shadowOffset = NSSize(width: 0, height: -1)
         layer?.shadowRadius = 3
 
-        imageView.contentTintColor = Palette.rust
-        imageView.imageScaling = .scaleProportionallyDown
-        addSubview(imageView)
+        contentTintColor = Palette.rust
+        imagePosition = .imageOnly
+        imageScaling = .scaleProportionallyDown
         setSymbol("play.fill")
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func setSymbol(_ name: String) {
-        guard name != currentSymbol || imageView.image == nil else { return }
+        guard name != currentSymbol || image == nil else { return }
         currentSymbol = name
-        imageView.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+        image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(Self.symbolConfig)
         needsLayout = true
     }
@@ -34,13 +33,9 @@ final class CircularPlayButton: NSControl {
     override func layout() {
         super.layout()
         layer?.cornerRadius = bounds.height / 2
-        let size: CGFloat = 16
-        // Optical centering: the play triangle's visual mass sits to its left, so nudge it 1pt right.
-        let nudge: CGFloat = currentSymbol == "pause.fill" ? 0 : 1
-        imageView.frame = NSRect(x: (bounds.width - size) / 2 + nudge, y: (bounds.height - size) / 2, width: size, height: size)
     }
 
-    override func mouseDown(with event: NSEvent) {
-        sendAction(action, to: target)
+    override func drawFocusRingMask() {
+        NSBezierPath(ovalIn: bounds).fill()
     }
 }

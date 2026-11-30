@@ -9,6 +9,7 @@ enum MenuRowTrail {
 }
 
 final class MenuRow: GlassRow {
+    let button = PanelActionButton()
     private var trail: MenuRowTrail = .none
     private let trailLabel = NSTextField(labelWithString: "")
     private let pillLabel = NSTextField(labelWithString: "")
@@ -36,15 +37,14 @@ final class MenuRow: GlassRow {
         pillView.addSubview(pillLabel)
 
         setTrail(trail)
+        trailLabel.excludeFromAccessibility()
+        pillLabel.excludeFromAccessibility()
+        pillView.excludeFromAccessibility()
+        button.accessibleControl.setAccessibilityLabel(label)
+        button.target = self
+        button.action = #selector(activate)
+        addSubview(button)
     }
-
-    func setLabel(_ text: String) {
-        labelField.stringValue = text
-        needsLayout = true
-    }
-
-    func setTrailHint(_ text: String) { setTrail(.keyHint(text)) }
-    func setTrailPill(_ text: String) { setTrail(.pill(text)) }
 
     func setTrail(_ trail: MenuRowTrail) {
         self.trail = trail
@@ -92,9 +92,12 @@ final class MenuRow: GlassRow {
         }
     }
 
-    override func mouseUp(with event: NSEvent) {
-        let location = convert(event.locationInWindow, from: nil)
-        guard bounds.contains(location) else { return }
+    override func layout() {
+        super.layout()
+        button.frame = bounds
+    }
+
+    @objc private func activate() {
         onClick?()
     }
 }

@@ -8,7 +8,7 @@ final class NowPlayingCardView: NSView {
     private let titleLabel = NSTextField(labelWithString: "Code FM")
     private let stateDot = NSView()
     private let stateLabel = NSTextField(labelWithString: "Now Playing")
-    private let playButton = CircularPlayButton()
+    let playButton = CircularPlayButton()
     private let gradientLayer = CAGradientLayer()
 
     var onTogglePlayPause: (() -> Void)?
@@ -16,6 +16,11 @@ final class NowPlayingCardView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        excludeFromAccessibility()
+        iconView.excludeFromAccessibility()
+        titleLabel.excludeFromAccessibility()
+        stateDot.excludeFromAccessibility()
+        stateLabel.accessibleControl.setAccessibilityLabel("Playback status")
 
         layer?.cornerRadius = 10
         layer?.cornerCurve = .continuous
@@ -98,22 +103,22 @@ final class NowPlayingCardView: NSView {
     }
 
     func apply(state: PlayerState) {
+        if playButton.accessibleControl.accessibilityLabel() != state.panelActionLabel {
+            playButton.accessibleControl.setAccessibilityLabel(state.panelActionLabel)
+        }
+        if stateLabel.stringValue != state.panelStatus { stateLabel.stringValue = state.panelStatus }
         switch state {
         case .playing:
             playButton.setSymbol("pause.fill")
-            stateLabel.stringValue = "Now Playing"
             setStateDotColor(Palette.dotPlaying)
         case .loading:
             playButton.setSymbol("stop.fill")
-            stateLabel.stringValue = "Loading…"
             setStateDotColor(Palette.dotLoading)
         case .stopped:
             playButton.setSymbol("play.fill")
-            stateLabel.stringValue = "Stopped"
             setStateDotColor(Palette.dotStopped)
         case .offline:
             playButton.setSymbol("play.fill")
-            stateLabel.stringValue = "Offline"
             setStateDotColor(Palette.dotOffline)
         }
     }

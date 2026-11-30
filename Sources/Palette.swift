@@ -11,5 +11,4 @@ enum Palette {
     static let dotLoading = NSColor(srgbRed: 255/255, green: 200/255, blue: 80/255, alpha: 1)
     static let dotStopped = NSColor(srgbRed: 255/255, green: 69/255, blue: 58/255, alpha: 1)
     static let dotOffline = NSColor(srgbRed: 255/255, green: 110/255, blue: 90/255, alpha: 1)
-    static let systemGreen = NSColor(srgbRed: 52/255, green: 199/255, blue: 89/255, alpha: 1)
 }

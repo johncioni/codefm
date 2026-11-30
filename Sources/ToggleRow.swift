@@ -1,36 +1,36 @@
 import AppKit
 
-// MARK: - Toggle row -----------------------------------------------------------
-
 final class ToggleRow: GlassRow {
-    private let pill = TogglePill()
+    let toggle = NSSwitch()
     var onToggle: ((Bool) -> Void)?
 
     var isOn: Bool {
-        get { pill.isOn }
+        get { toggle.state == .on }
         set {
-            pill.isOn = newValue
-            needsLayout = true
+            let state: NSControl.StateValue = newValue ? .on : .off
+            guard toggle.state != state else { return }
+            toggle.state = state
+            NSAccessibility.post(element: toggle, notification: .valueChanged)
         }
     }
 
     override init(icon: String, label: String) {
         super.init(icon: icon, label: label)
-        addSubview(pill)
+        toggle.setAccessibilityLabel(label)
+        toggle.target = self
+        toggle.action = #selector(toggled)
+        addSubview(toggle)
     }
 
-    override func mouseUp(with event: NSEvent) {
-        let location = convert(event.locationInWindow, from: nil)
-        guard bounds.contains(location) else { return }
-        pill.isOn.toggle()
-        needsLayout = true
-        onToggle?(pill.isOn)
+    @objc private func toggled() {
+        onToggle?(isOn)
     }
 
-    override var trailMinX: CGFloat { pill.frame.minX }
+    override var trailMinX: CGFloat { toggle.frame.minX }
 
     override func layoutTrail() {
-        let pillSize = NSSize(width: 30, height: 18)
-        pill.frame = NSRect(x: bounds.width - 12 - pillSize.width, y: (bounds.height - pillSize.height) / 2, width: pillSize.width, height: pillSize.height)
+        toggle.sizeToFit()
+        toggle.setFrameOrigin(NSPoint(x: bounds.width - 12 - toggle.frame.width,
+                                      y: (bounds.height - toggle.frame.height) / 2))
     }
 }

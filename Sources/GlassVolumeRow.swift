@@ -4,7 +4,7 @@ import AppKit
 
 final class GlassVolumeRow: NSView {
     private let speakerIcon = NSImageView()
-    private let slider = NSSlider()
+    let slider = NSSlider()
     private let percentLabel = NSTextField(labelWithString: "0%")
     private var currentSpeakerName: String?
     private static let speakerConfig = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
@@ -14,6 +14,9 @@ final class GlassVolumeRow: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        excludeFromAccessibility()
+        speakerIcon.excludeFromAccessibility()
+        percentLabel.excludeFromAccessibility()
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
         layer?.backgroundColor = NSColor.white.withAlphaComponent(0.5).cgColor
@@ -23,6 +26,7 @@ final class GlassVolumeRow: NSView {
         addSubview(speakerIcon)
 
         slider.cell = LiquidGlassSliderCell()
+        slider.accessibleControl.setAccessibilityLabel("Volume")
         slider.minValue = 0
         slider.maxValue = 1
         slider.floatValue = 1
@@ -62,6 +66,11 @@ final class GlassVolumeRow: NSView {
         updateSpeakerIcon()
     }
 
+    func changeValue(to value: Double) {
+        slider.doubleValue = min(1, max(0, value))
+        sliderChanged()
+    }
+
     @objc private func sliderChanged() {
         updatePercentLabel()
         updateSpeakerIcon()
@@ -71,6 +80,7 @@ final class GlassVolumeRow: NSView {
     private func updatePercentLabel() {
         let pct = Int((slider.floatValue * 100).rounded())
         percentLabel.stringValue = "\(pct)%"
+        slider.accessibleControl.setAccessibilityValueDescription(percentLabel.stringValue)
     }
 
     private func updateSpeakerIcon() {

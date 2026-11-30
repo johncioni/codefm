@@ -1,11 +1,13 @@
 import AppKit
 import QuartzCore
 
-final class LiquidGlassMenuPanel: NSPanel {
+final class LiquidGlassMenuPanel: NSPanel, NSMenuDelegate {
+    enum OpeningOrigin { case mouse, accessibility }
     private let streamPlayer: StreamPlayer
+    private let settings: Settings
 
     private let nowPlayingCard = NowPlayingCardView()
-    private let streamRow = MenuRow(icon: "music.note.list", label: "—", trail: .keyHint("▾"))
+    private let streamRow = StationRow()
     private let volumeRow = GlassVolumeRow()
     private let playAtStartToggle = ToggleRow(icon: "play.fill", label: "Play at Start")
     private let startAtLoginToggle = ToggleRow(icon: "arrow.right.to.line", label: "Start at Login")
@@ -18,6 +20,8 @@ final class LiquidGlassMenuPanel: NSPanel {
     private var eventMonitorGlobal: Any?
     private var eventMonitorLocal: Any?
     private var statusItemScreenFrame: NSRect = .zero
+    private weak var pendingOpeningButton: NSStatusBarButton?
+    private var isTrackingMenu = false
 
     var allStreams: [Stream] = [] {
         didSet { refreshStreamLabel() }
@@ -38,7 +42,8 @@ final class LiquidGlassMenuPanel: NSPanel {
     private static let panelWidth: CGFloat = 320
     private static let glassMargin: CGFloat = 8
 
-    init(streamPlayer: StreamPlayer) {
+    init(streamPlayer: StreamPlayer, settings: Settings = .shared) {
+        self.settings = settings
         self.streamPlayer = streamPlayer
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: 420),
@@ -47,6 +52,7 @@ final class LiquidGlassMenuPanel: NSPanel {
             defer: false
         )
 
+        title = "Code FM controls"
         isFloatingPanel = true
         level = .popUpMenu
         isOpaque = false
@@ -58,11 +64,18 @@ final class LiquidGlassMenuPanel: NSPanel {
         animationBehavior = .utilityWindow
 
         buildContent()
+        configureKeyLoop()
+        streamRow.chooser.menu?.delegate = self
+        quitRow.button.accessibleControl.setAccessibilityLabel("Quit Code FM")
         wireActions()
         syncState()
         NotificationCenter.default.addObserver(
             self, selector: #selector(applicationDidResignActive(_:)),
             name: NSApplication.didResignActiveNotification, object: NSApp
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(applicationDidBecomeActive(_:)),
+            name: NSApplication.didBecomeActiveNotification, object: NSApp
         )
     }
 
@@ -80,6 +93,7 @@ final class LiquidGlassMenuPanel: NSPanel {
         // Outer shadow-bearing container is the panel itself (hasShadow = true on NSPanel).
         let root = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 420))
         root.wantsLayer = true
+        root.excludeFromAccessibility()
         root.layer?.backgroundColor = .clear
 
         let glassRect = NSRect(x: margin, y: margin, width: width - margin * 2, height: 0)
@@ -90,6 +104,7 @@ final class LiquidGlassMenuPanel: NSPanel {
         glassEffect.blendingMode = .behindWindow
         glassEffect.state = .active
         glassEffect.wantsLayer = true
+        glassEffect.excludeFromAccessibility()
         glassEffect.layer?.cornerRadius = 14
         glassEffect.layer?.cornerCurve = .continuous
         glassEffect.layer?.borderWidth = 0.5
@@ -101,6 +116,7 @@ final class LiquidGlassMenuPanel: NSPanel {
         // Faint white wash on top of the system blur to bias it lighter (matches the design's rgba(245,245,250,0.78))
         let wash = NSView(frame: glassEffect.bounds)
         wash.wantsLayer = true
+        wash.excludeFromAccessibility()
         wash.layer?.backgroundColor = NSColor(calibratedWhite: 0.97, alpha: 0.45).cgColor
         wash.layer?.cornerRadius = 14
         wash.layer?.cornerCurve = .continuous
@@ -110,6 +126,7 @@ final class LiquidGlassMenuPanel: NSPanel {
         // Inner highlight (1px top inset)
         let topHighlight = NSView(frame: NSRect(x: 0, y: 0, width: glassEffect.bounds.width, height: 1))
         topHighlight.wantsLayer = true
+        topHighlight.excludeFromAccessibility()
         topHighlight.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.6).cgColor
         topHighlight.autoresizingMask = [.width]
         glassEffect.addSubview(topHighlight)
@@ -118,6 +135,7 @@ final class LiquidGlassMenuPanel: NSPanel {
         let pad: CGFloat = 8
         let stack = FlippedView(frame: NSRect(x: pad, y: pad, width: glassEffect.bounds.width - pad * 2, height: 0))
         stack.autoresizingMask = [.width]
+        stack.excludeFromAccessibility()
         glassEffect.addSubview(stack)
 
         var cursor: CGFloat = 0
@@ -186,40 +204,39 @@ final class LiquidGlassMenuPanel: NSPanel {
             self?.streamPlayer.togglePlayback()
         }
 
-        streamRow.onClick = { [weak self] in
-            self?.presentStreamMenu()
-        }
-
         volumeRow.onVolumeChanged = { [weak self] value in
             self?.streamPlayer.volume = value
-            Settings.shared.volume = value
+            self?.settings.volume = value
         }
 
-        playAtStartToggle.onToggle = { _ in
-            Settings.shared.playAtStart.toggle()
+        playAtStartToggle.onToggle = { [weak self] _ in
+            guard let self else { return }
+            self.settings.playAtStart.toggle()
+            self.playAtStartToggle.isOn = self.settings.playAtStart
         }
 
         startAtLoginToggle.onToggle = { [weak self] _ in
             let newState = !LoginItemManager.shared.isEnabled
             LoginItemManager.shared.setEnabled(newState)
-            // Re-sync the pill from the real SMAppService status — if register()
+            // Re-sync the switch from the real SMAppService status — if register()
             // failed (e.g. user denied the prompt), the optimistic toggle would
             // otherwise lie about being on.
             self?.startAtLoginToggle.isOn = LoginItemManager.shared.isEnabled
         }
 
         enableHotkeyToggle.onToggle = { [weak self] _ in
-            if !Settings.shared.globalHotkeyEnabled, Settings.shared.hotkey == nil {
-                self?.enableHotkeyToggle.isOn = false
-                self?.close()
-                self?.onConfigureHotkey?(true)
+            guard let self else { return }
+            if !self.settings.globalHotkeyEnabled, self.settings.hotkey == nil {
+                self.enableHotkeyToggle.isOn = false
+                self.close()
+                self.onConfigureHotkey?(true)
                 return
             }
-            Settings.shared.globalHotkeyEnabled.toggle()
-            self?.onHotkeyEnabledChanged?()
-            // Re-sync the pill from settings in case the controller failed to
+            self.settings.globalHotkeyEnabled.toggle()
+            self.onHotkeyEnabledChanged?()
+            // Re-sync the switch from settings in case the controller failed to
             // register the hotkey and flipped the setting back off.
-            self?.enableHotkeyToggle.isOn = Settings.shared.globalHotkeyEnabled
+            self.enableHotkeyToggle.isOn = self.settings.globalHotkeyEnabled
         }
 
         configureHotkeyRow.onClick = { [weak self] in
@@ -248,16 +265,18 @@ final class LiquidGlassMenuPanel: NSPanel {
         nowPlayingCard.apply(state: streamPlayer.state)
         isStreamOffline = MenuPanelPolicy.isOffline(streamPlayer.state)
         refreshStreamLabel()
-        volumeRow.setValue(Settings.shared.volume)
-        playAtStartToggle.isOn = Settings.shared.playAtStart
+        volumeRow.setValue(settings.volume)
+        playAtStartToggle.isOn = settings.playAtStart
         startAtLoginToggle.isOn = LoginItemManager.shared.isEnabled
-        enableHotkeyToggle.isOn = Settings.shared.globalHotkeyEnabled
+        enableHotkeyToggle.isOn = settings.globalHotkeyEnabled
 
-        let desc = Settings.shared.hotkey?.displayName ?? "Not set"
+        let desc = settings.hotkey?.displayName ?? "Not set"
         configureHotkeyRow.setTrail(.keyHint(desc))
+        configureHotkeyRow.button.accessibleControl.setAccessibilityHelp(settings.hotkey?.spokenName ?? "Not set")
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
         whatsNewRow.setTrail(.pill(version))
+        whatsNewRow.button.accessibleControl.setAccessibilityHelp("Version " + version)
     }
 
     func updatePlayerState(_ state: PlayerState) {
@@ -276,25 +295,22 @@ final class LiquidGlassMenuPanel: NSPanel {
     func refreshStreamLabel() {
         let name = allStreams.first(where: { $0.id == currentStreamId })?.displayName
             ?? streamPlayer.currentStream.displayName
-        if isStreamOffline {
-            streamRow.setLabel(name)
-            streamRow.setTrailPill("Offline")
-            streamRow.toolTip = "Stream temporarily unavailable — pick another"
-        } else {
-            streamRow.setLabel(name)
-            streamRow.setTrailHint("▾")
-            streamRow.toolTip = "Switch stream"
-        }
+        streamRow.setStation(name, offline: isStreamOffline)
     }
 
-    private func presentStreamMenu() {
-        let menu = NSMenu()
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === streamRow.chooser.menu else { return }
+        let title = streamRow.chooser.title
+        menu.removeAllItems()
+        // A pull-down's first item supplies its title and is not a selectable station.
+        menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
         let randomItem = NSMenuItem(
             title: "🎲  Random",
             action: #selector(handleRandomSelected(_:)),
             keyEquivalent: ""
         )
         randomItem.target = self
+        randomItem.setAccessibilityLabel("Random station")
         menu.addItem(randomItem)
         menu.addItem(NSMenuItem.separator())
 
@@ -308,11 +324,12 @@ final class LiquidGlassMenuPanel: NSPanel {
             menu.addItem(header)
             for stream in group.sorted(by: { $0.displayName < $1.displayName }) {
                 let item = NSMenuItem(
-                    title: "    " + stream.displayName,
+                    title: stream.displayName,
                     action: #selector(handleStreamSelected(_:)),
                     keyEquivalent: ""
                 )
                 item.target = self
+                item.indentationLevel = 1
                 item.representedObject = stream
                 if stream.id == currentStreamId { item.state = .on }
                 menu.addItem(item)
@@ -328,11 +345,16 @@ final class LiquidGlassMenuPanel: NSPanel {
         openLib.target = self
         menu.addItem(openLib)
 
-        menu.popUp(
-            positioning: nil,
-            at: NSPoint(x: 0, y: streamRow.bounds.height),
-            in: streamRow
-        )
+        refreshStreamLabel()
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        isTrackingMenu = true
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        isTrackingMenu = false
+        if isVisible { makeFirstResponder(streamRow.chooser) }
     }
 
     @objc private func handleRandomSelected(_ sender: NSMenuItem) {
@@ -351,7 +373,24 @@ final class LiquidGlassMenuPanel: NSPanel {
 
     // MARK: - Show / close
 
-    func show(below button: NSStatusBarButton) {
+    func show(below button: NSStatusBarButton, origin: OpeningOrigin) {
+        if origin == .accessibility && !NSApp.isActive {
+            pendingOpeningButton = button
+            NSApp.activate(ignoringOtherApps: true)
+            // Accessory app activation may complete on a later run-loop turn.
+            guard NSApp.isActive else { return }
+        }
+        pendingOpeningButton = nil
+        showActivated(below: button, origin: origin)
+    }
+
+    @objc private func applicationDidBecomeActive(_ notification: Notification) {
+        guard let button = pendingOpeningButton else { return }
+        pendingOpeningButton = nil
+        show(below: button, origin: .accessibility)
+    }
+
+    private func showActivated(below button: NSStatusBarButton, origin openingOrigin: OpeningOrigin) {
         guard let buttonFrame = button.window?.frame else { return }
         statusItemScreenFrame = buttonFrame
 
@@ -385,6 +424,7 @@ final class LiquidGlassMenuPanel: NSPanel {
         setFrameOrigin(origin)
         alphaValue = 0
         makeKeyAndOrderFront(nil)
+        makeFirstResponder(openingOrigin == .accessibility ? nowPlayingCard.playButton : nil)
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.12
@@ -395,13 +435,24 @@ final class LiquidGlassMenuPanel: NSPanel {
     }
 
     override func close() {
+        pendingOpeningButton = nil
         removeEventMonitors()
         super.close()
     }
 
     override func orderOut(_ sender: Any?) {
+        pendingOpeningButton = nil
         removeEventMonitors()
         super.orderOut(sender)
+    }
+
+    override func performClose(_ sender: Any?) {
+        close()
+    }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(performClose(_:)) { return isVisible }
+        return super.validateMenuItem(menuItem)
     }
 
     override func resignKey() {
@@ -443,9 +494,12 @@ final class LiquidGlassMenuPanel: NSPanel {
             isPanelWindow: event.window === self,
             isStatusItem: statusItemScreenFrame.contains(NSEvent.mouseLocation)
         )
+        // AppKit owns the chooser's tracking loop, including the first Escape.
+        if isTrackingMenu { return event }
         switch action {
         case .passThrough:
-            return event
+            guard event.type == .keyDown, event.window === self else { return event }
+            return handlePanelKey(event) ? nil : event
         case .dismiss:
             close()
             return event
@@ -453,6 +507,40 @@ final class LiquidGlassMenuPanel: NSPanel {
             close()
             return nil
         }
+    }
+
+    private var keyboardControls: [NSControl] {
+        [nowPlayingCard.playButton, streamRow.chooser, volumeRow.slider,
+         playAtStartToggle.toggle, startAtLoginToggle.toggle, enableHotkeyToggle.toggle,
+         configureHotkeyRow.button, aboutRow.button, whatsNewRow.button, quitRow.button]
+    }
+
+    private func configureKeyLoop() {
+        autorecalculatesKeyViewLoop = false
+        let controls = keyboardControls
+        for index in controls.indices {
+            controls[index].nextKeyView = controls[(index + 1) % controls.count]
+        }
+    }
+
+    @discardableResult
+    func handlePanelKey(_ event: NSEvent) -> Bool {
+        guard let control = firstResponder as? NSControl, control.isEnabled else { return false }
+        let kind: PanelKeyboardAction.Control
+        if control === streamRow.chooser { kind = .chooser }
+        else if control === volumeRow.slider { kind = .slider }
+        else if control is NSSwitch { kind = .toggle }
+        else if control is NSButton { kind = .button }
+        else { kind = .none }
+        let action = PanelKeyboardAction.decide(control: kind, key: event.keyCode, modifiers: event.modifierFlags)
+        switch action {
+        case .passThrough: return false
+        case .press: control.performClick(nil)
+        case .openMenu: streamRow.chooser.performClick(nil)
+        case .adjustVolume(let delta): volumeRow.changeValue(to: volumeRow.slider.doubleValue + delta)
+        case .setVolume(let value): volumeRow.changeValue(to: value)
+        }
+        return true
     }
 
     private func removeEventMonitors() {

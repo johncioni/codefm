@@ -11,10 +11,11 @@ final class GroupContainer: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        excludeFromAccessibility()
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
         layer?.backgroundColor = NSColor.white.withAlphaComponent(0.5).cgColor
-        layer?.masksToBounds = true
+        layer?.masksToBounds = false
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
@@ -29,6 +30,7 @@ final class GroupContainer: NSView {
 
             if index > 0 {
                 let divider = NSView(frame: NSRect(x: 12, y: CGFloat(index) * rowHeight, width: bounds.width - 24, height: 0.5))
+                divider.excludeFromAccessibility()
                 divider.wantsLayer = true
                 divider.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.06).cgColor
                 divider.autoresizingMask = [.width]

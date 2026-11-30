@@ -4,13 +4,16 @@ import AppKit
 
 class GlassRow: NSView {
     fileprivate let iconView = NSImageView()
-    let labelField = NSTextField(labelWithString: "")
+    private let labelField = NSTextField(labelWithString: "")
     private var trackingArea: NSTrackingArea?
     private static let iconConfig = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
 
     init(icon: String, label: String) {
         super.init(frame: .zero)
         wantsLayer = true
+        excludeFromAccessibility()
+        iconView.excludeFromAccessibility()
+        labelField.excludeFromAccessibility()
 
         iconView.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)?
             .withSymbolConfiguration(Self.iconConfig)
@@ -41,12 +44,6 @@ class GlassRow: NSView {
 
     func layoutTrail() {}
     var trailMinX: CGFloat { bounds.width - 12 }
-
-    // Route all clicks within the row to the row itself — NSTextField / NSImageView
-    // descendants would otherwise swallow mouse events and leave dead zones.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        frame.contains(point) ? self : nil
-    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

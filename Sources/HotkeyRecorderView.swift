@@ -90,7 +90,16 @@ final class HotkeyRecorderView: NSView {
             super.keyDown(with: event)
             return
         }
+        capture(event)
+    }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isRecording, event.type == .keyDown else { return super.performKeyEquivalent(with: event) }
+        capture(event)
+        return true
+    }
+
+    private func capture(_ event: NSEvent) {
         if event.keyCode == 53 {
             cancelRecording()
             return
