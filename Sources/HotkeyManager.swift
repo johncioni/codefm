@@ -77,6 +77,10 @@ final class HotkeyManager {
         return carbon
     }
 
+    static func isValidModifiers(_ modifiers: UInt32) -> Bool {
+        modifiers & UInt32(cmdKey | controlKey) != 0
+    }
+
     static func modifierFlagsDescription(for carbonMods: UInt32) -> String {
         var parts: [String] = []
         if carbonMods & UInt32(controlKey) != 0 { parts.append("⌃") }
@@ -86,19 +90,82 @@ final class HotkeyManager {
         return parts.joined()
     }
 
-    private static let keyCodeMap: [UInt32: String] = [
-        0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X",
-        8: "C", 9: "V", 11: "B", 12: "Q", 13: "W", 14: "E", 15: "R",
-        16: "Y", 17: "T", 18: "1", 19: "2", 20: "3", 21: "4", 22: "6",
-        23: "5", 24: "=", 25: "9", 26: "7", 27: "-", 28: "8", 29: "0",
-        31: "O", 32: "U", 34: "I", 35: "P", 37: "L", 38: "J", 40: "K",
-        41: ";", 43: ",", 44: "/", 45: "N", 46: "M", 47: ".",
+    // Non-printing keys have names independent of the active keyboard layout.
+    private static let specialKeyNames: [UInt32: String] = [
         49: "Space", 36: "Return", 48: "Tab", 51: "Delete", 53: "Esc",
         123: "←", 124: "→", 125: "↓", 126: "↑",
+        117: "Forward Delete", 115: "Home", 119: "End", 116: "Page Up", 121: "Page Down",
+        76: "Enter", 122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6",
+        98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12",
+        105: "F13", 107: "F14", 113: "F15", 106: "F16", 64: "F17", 79: "F18", 80: "F19", 90: "F20",
     ]
 
-    static func keyCodeDescription(for keyCode: UInt32) -> String {
-        keyCodeMap[keyCode] ?? "Key\(keyCode)"
+    static func keyCodeDescription(
+        for keyCode: UInt32,
+        source: TISInputSource = TISCopyCurrentKeyboardLayoutInputSource().takeRetainedValue()
+    ) -> String {
+        if let name = specialKeyNames[keyCode] { return name }
+        guard let key = UInt16(exactly: keyCode) else { return "Key\(keyCode)" }
+        if let name = translatedKey(key, source: source) { return name }
+        // Input methods may not expose a Unicode layout; use their underlying
+        // ASCII-capable layout, never a hard-coded US alphabet.
+        let fallback = TISCopyCurrentASCIICapableKeyboardLayoutInputSource().takeRetainedValue()
+        return translatedKey(key, source: fallback) ?? "Key\(keyCode)"
+    }
+
+    private static func translatedKey(_ key: UInt16, source: TISInputSource) -> String? {
+        guard let rawData = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(rawData).takeUnretainedValue()
+        guard let bytes = CFDataGetBytePtr(data) else { return nil }
+        let layout = UnsafeRawPointer(bytes).assumingMemoryBound(to: UCKeyboardLayout.self)
+        var deadKeyState: UInt32 = 0
+        var length = 0
+        var characters = [UniChar](repeating: 0, count: 255)
+        let result = UCKeyTranslate(layout, key, UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+                                    OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKeyState,
+                                    characters.count, &length, &characters)
+        guard result == noErr, length > 0 else { return nil }
+        let name = String(utf16CodeUnits: characters, count: length)
+        guard !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
+        let uppercased = name.uppercased()
+        return uppercased.count == name.count ? uppercased : name
+    }
+}
+
+/// Keeps the saved enabled state while Carbon registration is suspended for recording.
+final class HotkeyRegistration {
+    private let settings: Settings
+    private let register: (HotkeyShortcut) -> Bool
+    private let unregister: () -> Void
+    private var isRecording = false
+
+    init(settings: Settings, register: @escaping (HotkeyShortcut) -> Bool, unregister: @escaping () -> Void) {
+        self.settings = settings
+        self.register = register
+        self.unregister = unregister
+    }
+
+    @discardableResult
+    func setEnabled(_ enabled: Bool) -> Bool {
+        guard !isRecording else {
+            settings.globalHotkeyEnabled = enabled
+            return false
+        }
+        unregister()
+        let didRegister = enabled && settings.hotkey.map(register) == true
+        settings.globalHotkeyEnabled = didRegister
+        return didRegister
+    }
+
+    func beginRecording() {
+        isRecording = true
+        unregister()
+    }
+
+    func endRecording(enablingHotkey: Bool) {
+        guard isRecording else { return }
+        isRecording = false
+        setEnabled(enablingHotkey || settings.globalHotkeyEnabled)
     }
 }
 

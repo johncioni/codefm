@@ -11,6 +11,7 @@ final class LoginItemManager {
 
     @discardableResult
     func setEnabled(_ enabled: Bool) -> Bool {
+        defer { NotificationCenter.default.post(name: .codeFMLoginItemChanged, object: self) }
         guard enabled != isEnabled else { return true }
         do {
             if enabled {
@@ -24,4 +25,8 @@ final class LoginItemManager {
             return false
         }
     }
+}
+
+extension Notification.Name {
+    static let codeFMLoginItemChanged = Notification.Name("CodeFMLoginItemChanged")
 }

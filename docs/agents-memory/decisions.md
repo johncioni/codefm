@@ -15,6 +15,12 @@ The player page keeps `playWanted`, which only stop and a real PAUSED clear, so
 the cue from a stop that lands after a new play re-issues play. Swift ignores
 stops tagged `cued` or `command` while a play is requested. PR #80.
 
+## 2026-11-29 The global hotkey has no default shortcut
+
+Turning the hotkey on with no shortcut opens the recorder (John, 2026-11-29).
+Users who had the old unsaved ⌘⇧P enabled keep it, saved. Stored shortcuts keep
+working as stored; only new recordings need ⌘ or ⌃. PR #81.
+
 ## 2026-11-29 Which catalog refreshes may start an Offline station
 
 The catalog also refreshes when the station goes Offline, on wake or network
