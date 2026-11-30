@@ -18,6 +18,7 @@ final class StreamHealthMonitor {
     private var definitions: [String: StreamType] = [:]
     private var streams: [Stream] = []
     private var noAnswer: Set<String> = []
+    // Only definite answers advance the ordering of applied health results.
     private var lastProbeResult: [String: Int] = [:]
     private let notificationCenter: NotificationCenter
     private var recoveryObservers: [NSObjectProtocol] = []
@@ -55,6 +56,12 @@ final class StreamHealthMonitor {
 
     var unavailableIds: Set<String> {
         queue.sync { unavailable }
+    }
+
+    /// Stations awaiting a definite probe answer, kept visible but skipped for
+    /// automatic provisional replacements until a server answers.
+    var noAnswerIds: Set<String> {
+        queue.sync { noAnswer }
     }
 
     func isAvailable(_ stream: Stream) -> Bool {
@@ -212,11 +219,11 @@ final class StreamHealthMonitor {
                   ProbeResultPolicy.startedAfterPlayerReport(startedAt: startedAt, lastPlayerReport: lastPlayerReport[stream.id]),
                   ProbeResultPolicy.isNewerResult(startedAt: startedAt, lastProbeResult: lastProbeResult[stream.id])
             else { return nil }
-            lastProbeResult[stream.id] = startedAt
             if result == .noAnswer {
                 noAnswer.insert(stream.id)
                 return false
             }
+            lastProbeResult[stream.id] = startedAt
             noAnswer.remove(stream.id)
             return result == .live ? unavailable.remove(stream.id) != nil : unavailable.insert(stream.id).inserted
         }

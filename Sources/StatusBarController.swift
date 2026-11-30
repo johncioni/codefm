@@ -77,6 +77,7 @@ final class StatusBarController: NSObject {
             in: catalog,
             currentStreamId: streamPlayer.currentStream.id,
             unavailableIds: StreamHealthMonitor.shared.unavailableIds,
+            noAnswerIds: StreamHealthMonitor.shared.noAnswerIds,
             isProvisional: isLaunchStreamProvisional
         ) else { return }
 

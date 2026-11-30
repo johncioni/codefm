@@ -52,7 +52,7 @@ final class StreamHealthRecoveryTests: XCTestCase {
         XCTAssertEqual(monitor.unavailableIds, [stream.id])
     }
 
-    func test_noAnswerAlsoSupersedesOlderProbe() {
+    func test_noAnswerDoesNotSupersedeOlderDefiniteFailure() {
         let loader = HealthRequestLoader()
         let monitor = StreamHealthMonitor(loadRequest: loader.load)
         let stream = audio("station")
@@ -60,7 +60,25 @@ final class StreamHealthRecoveryTests: XCTestCase {
         monitor.recheck(stream)
         loader.complete(1, status: nil)
         loader.complete(0, status: 404)
-        XCTAssertEqual(monitor.unavailableIds, [])
+        XCTAssertEqual(monitor.unavailableIds, [stream.id])
+    }
+
+    func test_olderDefiniteSuccessRecoversStationAfterNewerNoAnswer() {
+        for status in [nil, 429] as [Int?] {
+            let center = NotificationCenter()
+            let loader = HealthRequestLoader()
+            let monitor = StreamHealthMonitor(notificationCenter: center, loadRequest: loader.load)
+            let stream = audio("station")
+            monitor.markUnavailable(stream.id)
+            monitor.checkAll(catalog: catalog([stream]))
+            monitor.recheck(stream)
+            loader.complete(1, status: status)
+            XCTAssertEqual(monitor.unavailableIds, [stream.id])
+            loader.complete(0, status: 200)
+            XCTAssertEqual(monitor.unavailableIds, [])
+            center.post(name: .codeFMNetworkCameBack, object: nil)
+            XCTAssertEqual(loader.requests.count, 2)
+        }
     }
 
     func test_playerReportsStillOutrankInFlightProbes() {
@@ -125,7 +143,8 @@ final class StreamHealthRecoveryTests: XCTestCase {
             XCTAssertEqual(loader.requests.dropFirst(4).map { $0.url!.lastPathComponent }, ["offline.pls", "unknown.pls"])
             loader.complete(4, status: 200)
             loader.complete(5, status: 200)
-            XCTAssertEqual(monitor.unavailableIds, ["removed"])
+            let currentStreams = [audio("live"), audio("offline"), audio("unknown")]
+            XCTAssertEqual(monitor.available(in: currentStreams).map(\.id), ["live", "offline", "unknown"])
             center.post(name: signal, object: nil)
             XCTAssertEqual(loader.requests.count, 6)
         }
@@ -143,6 +162,44 @@ final class StreamHealthRecoveryTests: XCTestCase {
         center.post(name: .codeFMNetworkCameBack, object: nil)
         XCTAssertEqual(loader.requests.count, 2)
         XCTAssertEqual(monitor.unavailableIds, [])
+    }
+
+    func test_offlineLaunchKeepsUnansweredStationsVisibleWithoutReplacingFailedPick() {
+        let loader = HealthRequestLoader()
+        let monitor = StreamHealthMonitor(loadRequest: loader.load)
+        let stations = catalog([audio("first"), audio("second")])
+        monitor.checkAll(catalog: stations)
+        loader.complete(0, status: nil)
+        loader.complete(1, status: nil)
+        monitor.markUnavailable("first")
+        XCTAssertEqual(monitor.noAnswerIds, ["first", "second"])
+        XCTAssertEqual(monitor.available(in: stations.streams).map(\.id), ["second"])
+        XCTAssertNil(RandomLaunchPolicy.replacement(
+            in: stations, currentStreamId: "first", unavailableIds: monitor.unavailableIds,
+            noAnswerIds: monitor.noAnswerIds, isProvisional: true
+        ))
+
+        monitor.recheck(stations.streams[1])
+        loader.complete(2, status: 200)
+        XCTAssertEqual(monitor.noAnswerIds, ["first"])
+        XCTAssertEqual(RandomLaunchPolicy.replacement(
+            in: stations, currentStreamId: "first", unavailableIds: monitor.unavailableIds,
+            noAnswerIds: monitor.noAnswerIds, isProvisional: true
+        )?.id, "second")
+    }
+
+    func test_provisionalReplacementCanUseStationWhoseProbeHasNotFinished() {
+        let loader = HealthRequestLoader()
+        let monitor = StreamHealthMonitor(loadRequest: loader.load)
+        let stations = catalog([audio("first"), audio("pending")])
+        monitor.checkAll(catalog: stations)
+        loader.complete(0, status: nil)
+        monitor.markUnavailable("first")
+        XCTAssertEqual(monitor.noAnswerIds, ["first"])
+        XCTAssertEqual(RandomLaunchPolicy.replacement(
+            in: stations, currentStreamId: "first", unavailableIds: monitor.unavailableIds,
+            noAnswerIds: monitor.noAnswerIds, isProvisional: true
+        )?.id, "pending")
     }
 
     func test_youtubeFallbackRequiresTwoDefiniteFailuresToHideStation() {
