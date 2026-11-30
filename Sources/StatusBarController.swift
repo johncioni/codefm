@@ -1,6 +1,7 @@
 import AppKit
 
 final class StatusBarController: NSObject {
+    var onStationOffline: (() -> Void)?
     private let statusItem: NSStatusItem
     private let streamPlayer: StreamPlayer
     private var catalog: StreamCatalog
@@ -9,14 +10,24 @@ final class StatusBarController: NSObject {
     private var aboutWindow: AboutWindow?
     private var whatsNewWindow: WhatsNewWindow?
     private var settingsWindowController: SettingsWindow?
-    private var spinnerView: NSView?
+    private var spinnerView: NSProgressIndicator?
     private var liquidGlassPanel: LiquidGlassMenuPanel?
+    private lazy var hotkeyRegistration = HotkeyRegistration(
+        settings: .shared,
+        register: { [weak self] shortcut in
+            HotkeyManager.shared.register(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers) { [weak self] in
+                self?.streamPlayer.togglePlayback()
+            }
+        },
+        unregister: { HotkeyManager.shared.unregister() }
+    )
 
-    init(streamPlayer: StreamPlayer, catalog: StreamCatalog, isLaunchStreamProvisional: Bool) {
+    init(streamPlayer: StreamPlayer, catalog: StreamCatalog, isLaunchStreamProvisional: Bool,
+         statusItem: NSStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)) {
         self.streamPlayer = streamPlayer
         self.catalog = catalog
         self.isLaunchStreamProvisional = isLaunchStreamProvisional
-        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        self.statusItem = statusItem
 
         super.init()
 
@@ -29,6 +40,7 @@ final class StatusBarController: NSObject {
             switch state {
             case .offline:
                 StreamHealthMonitor.shared.markUnavailable(streamPlayer.currentStream.id)
+                self.onStationOffline?()
             case .playing:
                 self.isLaunchStreamProvisional = false
                 StreamHealthMonitor.shared.markAvailable(streamPlayer.currentStream.id)
@@ -47,13 +59,6 @@ final class StatusBarController: NSObject {
             self,
             selector: #selector(handleStreamHealthChanged),
             name: .codeFMStreamHealthChanged,
-            object: nil
-        )
-
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleHotkeyConfigChanged),
-            name: .codeFMHotkeyConfigChanged,
             object: nil
         )
 
@@ -91,16 +96,7 @@ final class StatusBarController: NSObject {
         }
     }
 
-    @objc private func handleHotkeyConfigChanged() {
-        if Settings.shared.globalHotkeyEnabled {
-            registerCurrentHotkey()
-        } else {
-            HotkeyManager.shared.unregister()
-        }
-        liquidGlassPanel?.syncState()
-    }
-
-    func applyUpdatedCatalog(_ updated: StreamCatalog) {
+    func applyUpdatedCatalog(_ updated: StreamCatalog, trigger: CatalogRefreshTrigger) {
         self.catalog = updated
         liquidGlassPanel?.allStreams = StreamHealthMonitor.shared.available(in: updated.streams)
         settingsWindowController?.updateCatalog(updated)
@@ -108,6 +104,8 @@ final class StatusBarController: NSObject {
         // default. Preserve a provisional stream's play request unless the player
         // paused itself; otherwise resume only if the previous stream was loading
         // or playing.
+        // Background refreshes never start an Offline station; launch and the
+        // immediate Offline-triggered refresh retain the existing autoplay rules.
         // If the current stream is still there, apply its refreshed entry.
         if !updated.streams.contains(streamPlayer.currentStream) {
             let healthyRandom = Settings.shared.defaultStreamId == DefaultStreamResolver.randomSentinel
@@ -120,7 +118,8 @@ final class StatusBarController: NSObject {
             let autoplay = RemovedStreamAutoplay.decide(
                 isProvisional: isLaunchStreamProvisional,
                 wantsPlayback: streamPlayer.wantsPlayback,
-                state: streamPlayer.state
+                state: streamPlayer.state,
+                trigger: trigger
             )
             streamPlayer.load(stream: newDefault, autoplay: autoplay)
             if isLaunchStreamProvisional && !autoplay {
@@ -128,7 +127,8 @@ final class StatusBarController: NSObject {
                 liquidGlassPanel?.updatePlayerState(streamPlayer.state)
             }
         } else if let refreshed = updated.stream(withId: streamPlayer.currentStream.id) {
-            streamPlayer.refresh(with: refreshed)
+            streamPlayer.refresh(with: refreshed,
+                                 allowAutoplay: trigger.allowsOfflineAutoplay || streamPlayer.state != .offline)
             liquidGlassPanel?.updatePlayerState(streamPlayer.state)
         }
     }
@@ -165,14 +165,10 @@ final class StatusBarController: NSObject {
             }
             panel.onShowAbout = { [weak self] in self?.showAbout() }
             panel.onShowWhatsNew = { [weak self] in self?.showWhatsNew() }
-            panel.onConfigureHotkey = { [weak self] in self?.configureHotkey() }
+            panel.onConfigureHotkey = { [weak self] enable in self?.configureHotkey(enablingHotkey: enable) }
             panel.onHotkeyEnabledChanged = { [weak self] in
                 guard let self else { return }
-                if Settings.shared.globalHotkeyEnabled {
-                    self.registerCurrentHotkey()
-                } else {
-                    HotkeyManager.shared.unregister()
-                }
+                self.hotkeyRegistration.setEnabled(Settings.shared.globalHotkeyEnabled)
             }
             liquidGlassPanel = panel
         }
@@ -200,8 +196,9 @@ final class StatusBarController: NSObject {
         }
     }
 
-    @objc private func configureHotkey() {
+    private func configureHotkey(enablingHotkey: Bool) {
         openSettingsWindow(section: .general)
+        settingsWindowController?.recordHotkeyIfNeeded(enablingHotkey: enablingHotkey)
     }
 
     private func openStreamLibrary() {
@@ -210,7 +207,8 @@ final class StatusBarController: NSObject {
 
     func openSettingsWindow(section: SettingsSection) {
         if settingsWindowController == nil {
-            let win = SettingsWindow(catalog: catalog, settings: .shared, player: streamPlayer)
+            let win = SettingsWindow(catalog: catalog, settings: .shared, player: streamPlayer,
+                                     hotkeyRegistration: hotkeyRegistration)
             win.onPlayStream = { [weak self] stream in
                 guard let self else { return }
                 self.isLaunchStreamProvisional = false
@@ -219,9 +217,9 @@ final class StatusBarController: NSObject {
             win.onSetDefaultStream = { _ in /* persisted by the window directly */ }
             settingsWindowController = win
         }
-        settingsWindowController?.scroll(to: section)
         activateApp()
-        settingsWindowController?.window?.makeKeyAndOrderFront(nil)
+        settingsWindowController?.showWindow(nil)
+        settingsWindowController?.scroll(to: section)
     }
 
     @objc private func showAbout() {
@@ -245,18 +243,7 @@ final class StatusBarController: NSObject {
 
     @discardableResult
     func registerCurrentHotkey() -> Bool {
-        let didRegister = HotkeyManager.shared.register(
-            keyCode: Settings.shared.hotkeyKeyCode,
-            modifiers: Settings.shared.hotkeyModifiers
-        ) { [weak self] in
-            self?.streamPlayer.togglePlayback()
-        }
-
-        if !didRegister {
-            Settings.shared.globalHotkeyEnabled = false
-        }
-
-        return didRegister
+        hotkeyRegistration.setEnabled(true)
     }
 
     // MARK: - Icon
@@ -297,48 +284,26 @@ final class StatusBarController: NSObject {
             button.addSubview(spinner)
         }
         spinner.isHidden = false
+        spinner.startAnimation(nil)
     }
 
     private func hideSpinner() {
+        spinnerView?.stopAnimation(nil)
         spinnerView?.isHidden = true
     }
 
-    private static func makeSpinnerView(in bounds: NSRect) -> NSView {
-        let size: CGFloat = 17
-        let view = NSView(frame: bounds)
-        view.wantsLayer = true
-
-        let container = CALayer()
-        container.bounds = NSRect(x: 0, y: 0, width: size, height: size)
-        container.position = CGPoint(x: bounds.midX, y: bounds.midY + 2.5)
-
-        let dotCount = 8
-        let dotSize: CGFloat = 2.5
-        let radius: CGFloat = (size - dotSize) / 2.2
-
-        for i in 0..<dotCount {
-            let angle = (CGFloat(i) / CGFloat(dotCount)) * .pi * 2 - .pi / 2
-            let x = size / 2 + cos(angle) * radius - dotSize / 2
-            let y = size / 2 + sin(angle) * radius - dotSize / 2
-
-            let dot = CALayer()
-            dot.frame = NSRect(x: x, y: y, width: dotSize, height: dotSize)
-            dot.cornerRadius = dotSize / 2
-            dot.backgroundColor = NSColor.white.cgColor
-            dot.opacity = Float(1.0 - (CGFloat(i) / CGFloat(dotCount)) * 0.75)
-            container.addSublayer(dot)
-        }
-
-        let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
-        rotation.fromValue = 0
-        rotation.toValue = -Double.pi * 2
-        rotation.duration = 0.8
-        rotation.repeatCount = .infinity
-        rotation.isRemovedOnCompletion = false
-        container.add(rotation, forKey: "spin")
-
-        view.layer?.addSublayer(container)
-        return view
+    private static func makeSpinnerView(in bounds: NSRect) -> NSProgressIndicator {
+        let spinner = NSProgressIndicator(frame: .zero)
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isIndeterminate = true
+        spinner.sizeToFit()
+        spinner.setFrameOrigin(NSPoint(
+            x: bounds.midX - spinner.frame.width / 2,
+            y: bounds.midY - spinner.frame.height / 2
+        ))
+        spinner.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
+        return spinner
     }
 }
 
@@ -348,7 +313,9 @@ final class StatusBarController: NSObject {
 /// active attempt (loading or playing), so one that failed is replaced
 /// silently.
 enum RemovedStreamAutoplay {
-    static func decide(isProvisional: Bool, wantsPlayback: Bool, state: PlayerState) -> Bool {
-        isProvisional ? wantsPlayback : (state == .loading || state == .playing)
+    static func decide(isProvisional: Bool, wantsPlayback: Bool, state: PlayerState,
+                       trigger: CatalogRefreshTrigger = .launch) -> Bool {
+        guard state != .offline || trigger.allowsOfflineAutoplay else { return false }
+        return isProvisional ? wantsPlayback : (state == .loading || state == .playing)
     }
 }

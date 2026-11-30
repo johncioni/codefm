@@ -17,6 +17,16 @@ extension StreamCatalog {
         case noUsableStreams
     }
 
+    enum RefreshResult: Equatable {
+        case noAnswer
+        case answered(StreamCatalog?)
+
+        var catalog: StreamCatalog? {
+            if case let .answered(catalog) = self { return catalog }
+            return nil
+        }
+    }
+
     typealias Fetch = (URLRequest, @escaping (Data?, URLResponse?) -> Void) -> Void
 
     private static let logger = Logger(subsystem: "com.johncioni.codefm", category: "StreamCatalog")
@@ -86,15 +96,16 @@ extension StreamCatalog {
 
     /// Load with the bundled→cache→remote precedence described in the spec.
     /// - Synchronous: returns the best available catalog right now (cache if present, else bundled).
-    /// - Refreshes remotely and caches accepted responses; completion receives the update or current catalog.
-    static func loadAtLaunch(completion: ((StreamCatalog) -> Void)? = nil) -> StreamCatalog {
+    /// - Refreshes remotely and caches accepted responses; completion receives the update or current catalog
+    ///   and whether the fetch got an HTTP answer.
+    static func loadAtLaunch(completion: ((StreamCatalog, RefreshResult) -> Void)? = nil) -> StreamCatalog {
         loadAtLaunch(cacheURL: cacheURL, fetch: fetchRemote, completion: completion)
     }
 
     static func loadAtLaunch(
         cacheURL: URL,
         fetch: Fetch,
-        completion: ((StreamCatalog) -> Void)? = nil
+        completion: ((StreamCatalog, RefreshResult) -> Void)? = nil
     ) -> StreamCatalog {
         let current: StreamCatalog
         let cached = try? loadFromCache(at: cacheURL)
@@ -115,7 +126,7 @@ extension StreamCatalog {
         }
 
         refreshRemoteInBackground(cacheURL: cacheURL, fetch: fetch) { updated in
-            completion?(updated ?? current)
+            completion?(updated.catalog ?? current, updated)
         }
 
         return current
@@ -149,7 +160,7 @@ extension StreamCatalog {
     static func refreshRemoteInBackground(
         cacheURL: URL = cacheURL,
         fetch: Fetch = fetchRemote,
-        _ done: @escaping (StreamCatalog?) -> Void
+        _ done: @escaping (RefreshResult) -> Void
     ) {
         var request = URLRequest(url: remoteURL)
         request.timeoutInterval = 5
@@ -158,16 +169,19 @@ extension StreamCatalog {
         // body and silently drop catalog changes that just shipped.
         request.cachePolicy = .reloadIgnoringLocalCacheData
         fetch(request) { data, response in
+            guard let http = response as? HTTPURLResponse else {
+                DispatchQueue.main.async { done(.noAnswer) }
+                return
+            }
             guard
-                let data,
-                let http = response as? HTTPURLResponse, http.statusCode == 200,
+                let data, http.statusCode == 200,
                 let catalog = try? decode(from: data)
             else {
-                DispatchQueue.main.async { done(nil) }
+                DispatchQueue.main.async { done(.answered(nil)) }
                 return
             }
             try? data.write(to: cacheURL)
-            DispatchQueue.main.async { done(catalog) }
+            DispatchQueue.main.async { done(.answered(catalog)) }
         }
     }
 
@@ -246,6 +260,74 @@ extension StreamCatalog {
                     debugDescription: "Unsupported JSON value"
                 )
             }
+        }
+    }
+}
+
+enum CatalogRefreshTrigger: Equatable {
+    case launch, stationOffline, networkRecovery, wake, periodic
+
+    var allowsOfflineAutoplay: Bool { self == .launch || self == .stationOffline }
+}
+
+/// App-lifetime refresh triggers. Created on main immediately before the launch fetch;
+/// only HTTP responses start the fifteen-minute limit, including at launch.
+final class CatalogRefreshScheduler {
+    typealias Refresh = (@escaping (StreamCatalog.RefreshResult) -> Void) -> Void
+
+    private let notificationCenter: NotificationCenter
+    private let now: () -> Date
+    private let refresh: Refresh
+    private let onUpdate: (StreamCatalog, CatalogRefreshTrigger) -> Void
+    private var lastAnswer: Date?
+    private var isRefreshing = true // The launch fetch is already owned by loadAtLaunch.
+    private var observers: [NSObjectProtocol] = []
+    private(set) var timer: Timer?
+
+    init(notificationCenter: NotificationCenter = .default, now: @escaping () -> Date = Date.init,
+         refresh: @escaping Refresh = { StreamCatalog.refreshRemoteInBackground($0) },
+         onUpdate: @escaping (StreamCatalog, CatalogRefreshTrigger) -> Void) {
+        self.notificationCenter = notificationCenter
+        self.now = now
+        self.refresh = refresh
+        self.onUpdate = onUpdate
+        observers = [(Notification.Name.codeFMNetworkCameBack, CatalogRefreshTrigger.networkRecovery),
+                     (.codeFMDidWake, .wake)].map { name, trigger in
+            notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.refreshIfNeeded(trigger: trigger)
+            }
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 6 * 60 * 60, repeats: true) { [weak self] _ in
+            self?.refreshIfNeeded(trigger: .periodic)
+        }
+    }
+
+    deinit {
+        timer?.invalidate()
+        observers.forEach { notificationCenter.removeObserver($0) }
+    }
+
+    func launchRefreshCompleted(_ result: StreamCatalog.RefreshResult) {
+        recordResponse(result)
+    }
+
+    private func recordResponse(_ result: StreamCatalog.RefreshResult) {
+        isRefreshing = false
+        if case .answered = result { lastAnswer = now() }
+    }
+
+    func stationWentOffline() {
+        refreshIfNeeded(trigger: .stationOffline)
+    }
+
+    private func refreshIfNeeded(trigger: CatalogRefreshTrigger) {
+        let date = now()
+        guard !isRefreshing, lastAnswer.map({ date.timeIntervalSince($0) >= 15 * 60 }) ?? true else { return }
+        isRefreshing = true
+        refresh { [weak self] result in
+            guard let self else { return }
+            self.recordResponse(result)
+            if let catalog = result.catalog { self.onUpdate(catalog, trigger) }
         }
     }
 }

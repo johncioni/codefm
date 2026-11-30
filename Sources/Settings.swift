@@ -4,8 +4,6 @@ import Carbon
 final class Settings {
     static let shared = Settings()
     private static let defaultVolume: Float = 1.0
-    private static let defaultHotkeyKeyCode: UInt32 = 35
-    private static let defaultHotkeyModifiers = UInt32(cmdKey | shiftKey)
     private static let allowedHotkeyModifiers = UInt32(cmdKey | optionKey | controlKey | shiftKey)
 
     // Distinct from the app's bundle id (com.johncioni.codefm). macOS rejects a
@@ -13,9 +11,11 @@ final class Settings {
     // work"), causing UserDefaults(suiteName:) to return nil and silently fall
     // back to .standard.
     static let suiteName = "com.johncioni.codefm.preferences"
-    private let defaults: UserDefaults = {
-        UserDefaults(suiteName: Settings.suiteName) ?? .standard
-    }()
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = UserDefaults(suiteName: Settings.suiteName) ?? .standard) {
+        self.defaults = defaults
+    }
 
     private enum Keys {
         static let volume = "volume"
@@ -28,12 +28,17 @@ final class Settings {
     }
 
     func registerDefaults() {
+        // Older versions registered (but did not persist) ⇧⌘P. Keep it only
+        // for people who had enabled it; an unused default becomes no shortcut.
+        if globalHotkeyEnabled,
+           defaults.object(forKey: Keys.hotkeyKeyCode) == nil,
+           defaults.object(forKey: Keys.hotkeyModifiers) == nil {
+            hotkey = HotkeyShortcut(keyCode: 35, modifiers: UInt32(cmdKey | shiftKey))
+        }
         defaults.register(defaults: [
             Keys.volume: Self.defaultVolume,
             Keys.playAtStart: false,
             Keys.globalHotkeyEnabled: false,
-            Keys.hotkeyKeyCode: Int(Self.defaultHotkeyKeyCode),
-            Keys.hotkeyModifiers: Int(Self.defaultHotkeyModifiers),
             // defaultStreamId intentionally absent; missing = "use catalog's defaultStreamId"
         ])
     }
@@ -43,6 +48,7 @@ final class Settings {
         set {
             if let newValue { defaults.set(newValue, forKey: Keys.defaultStreamId) }
             else { defaults.removeObject(forKey: Keys.defaultStreamId) }
+            notifyControlsChanged()
         }
     }
 
@@ -63,26 +69,38 @@ final class Settings {
 
     var playAtStart: Bool {
         get { defaults.bool(forKey: Keys.playAtStart) }
-        set { defaults.set(newValue, forKey: Keys.playAtStart) }
+        set {
+            defaults.set(newValue, forKey: Keys.playAtStart)
+            notifyControlsChanged()
+        }
     }
 
     var globalHotkeyEnabled: Bool {
         get { defaults.bool(forKey: Keys.globalHotkeyEnabled) }
-        set { defaults.set(newValue, forKey: Keys.globalHotkeyEnabled) }
-    }
-
-    var hotkeyKeyCode: UInt32 {
-        get { uint32Value(forKey: Keys.hotkeyKeyCode, fallback: Self.defaultHotkeyKeyCode) }
-        set { defaults.set(Int(newValue), forKey: Keys.hotkeyKeyCode) }
-    }
-
-    var hotkeyModifiers: UInt32 {
-        get {
-            let modifiers = uint32Value(forKey: Keys.hotkeyModifiers, fallback: Self.defaultHotkeyModifiers)
-                & Self.allowedHotkeyModifiers
-            return modifiers == 0 ? Self.defaultHotkeyModifiers : modifiers
+        set {
+            defaults.set(newValue, forKey: Keys.globalHotkeyEnabled)
+            notifyControlsChanged()
         }
-        set { defaults.set(Int(newValue & Self.allowedHotkeyModifiers), forKey: Keys.hotkeyModifiers) }
+    }
+
+    var hotkey: HotkeyShortcut? {
+        get {
+            guard let keyCode = uint32Value(forKey: Keys.hotkeyKeyCode),
+                  let rawModifiers = uint32Value(forKey: Keys.hotkeyModifiers) else { return nil }
+            let modifiers = rawModifiers & Self.allowedHotkeyModifiers
+            guard modifiers != 0 else { return nil }
+            return HotkeyShortcut(keyCode: keyCode, modifiers: modifiers)
+        }
+        set {
+            if let newValue {
+                defaults.set(Int(newValue.keyCode), forKey: Keys.hotkeyKeyCode)
+                defaults.set(Int(newValue.modifiers & Self.allowedHotkeyModifiers), forKey: Keys.hotkeyModifiers)
+            } else {
+                defaults.removeObject(forKey: Keys.hotkeyKeyCode)
+                defaults.removeObject(forKey: Keys.hotkeyModifiers)
+            }
+            notifyControlsChanged()
+        }
     }
 
     static func clampedVolume(_ value: Float) -> Float {
@@ -90,9 +108,29 @@ final class Settings {
         return min(max(value, 0.0), 1.0)
     }
 
-    private func uint32Value(forKey key: String, fallback: UInt32) -> UInt32 {
+    private func uint32Value(forKey key: String) -> UInt32? {
+        guard defaults.object(forKey: key) != nil else { return nil }
         let value = defaults.integer(forKey: key)
-        guard value >= 0, value <= Int(UInt16.max) else { return fallback }
+        guard value >= 0, value <= Int(UInt16.max) else { return nil }
         return UInt32(value)
     }
+
+    private func notifyControlsChanged() {
+        // Separate from the registration request: a failed registration writes
+        // globalHotkeyEnabled back to false and must only refresh the controls.
+        NotificationCenter.default.post(name: .codeFMSettingsChanged, object: self)
+    }
+}
+
+struct HotkeyShortcut: Equatable {
+    let keyCode: UInt32
+    let modifiers: UInt32
+
+    var displayName: String {
+        HotkeyManager.modifierFlagsDescription(for: modifiers) + HotkeyManager.keyCodeDescription(for: keyCode)
+    }
+}
+
+extension Notification.Name {
+    static let codeFMSettingsChanged = Notification.Name("CodeFMSettingsChanged")
 }

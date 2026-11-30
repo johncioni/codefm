@@ -86,10 +86,10 @@ final class StreamPlayer {
 
     /// Apply a refreshed catalog entry for the loaded station. A new playback
     /// definition rebuilds the source and keeps the app's play request unless the
-    /// player paused itself; other changes only replace the stream's details.
-    func refresh(with stream: Stream) {
+    /// player paused itself or the refresh disallows autoplay; other changes only replace details.
+    func refresh(with stream: Stream, allowAutoplay: Bool = true) {
         guard stream.id == currentStream.id else { return }
-        switch CatalogRefreshAction.decide(loaded: currentStream, refreshed: stream, isPlaybackRequested: wantsPlayback) {
+        switch CatalogRefreshAction.decide(loaded: currentStream, refreshed: stream, isPlaybackRequested: wantsPlayback && allowAutoplay) {
         case .unchanged:
             break
         case .updateDetails:

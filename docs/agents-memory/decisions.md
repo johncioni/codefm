@@ -2,6 +2,25 @@
 
 Newest first. Format and rules: `README.md` in this directory.
 
+## 2026-11-29 The global hotkey has no default shortcut
+
+Turning the hotkey on with no shortcut opens the recorder (John, 2026-11-29).
+Users who had the old unsaved ⌘⇧P enabled keep it, saved. Stored shortcuts keep
+working as stored; only new recordings need ⌘ or ⌃. PR #81.
+
+## 2026-11-29 Which catalog refreshes may start an Offline station
+
+The catalog also refreshes when the station goes Offline, on wake or network
+return, and every 6 hours. Only the launch fetch and the refresh the station's
+own Offline sets off may start audio on an Offline station; the others apply
+the update silently (John, 2026-11-29). PR #79.
+
+## 2026-11-29 A YouTube consent page or sign-in wall is no answer
+
+A page without player data, or with `LOGIN_REQUIRED` (bot checks), says nothing
+about the stream, so health stays as it was. A private pinned video also reads
+`LOGIN_REQUIRED`; the channel fallback or playback settles it. PR #79.
+
 ## 2026-11-29 Retry dropped playback on reconnect, never after sleep
 
 `StreamPlayer`'s reconnect retry is the one deliberate start from Offline,

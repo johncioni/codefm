@@ -46,7 +46,7 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
         endAttempt()
         state = .loading
         startBufferTimer()
-        if isPlaylistURL(url) {
+        if PLSParser.requiresResolution(url) {
             resolveAndPlay()
         } else {
             startPlayback(with: url)
@@ -85,11 +85,6 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
     }
 
     // MARK: - Playlist resolution
-
-    private func isPlaylistURL(_ url: URL) -> Bool {
-        let path = url.path.lowercased()
-        return path.hasSuffix(".pls") || path.hasSuffix(".m3u") || path.hasSuffix(".m3u8")
-    }
 
     private func resolveAndPlay() {
         resolveGeneration += 1
@@ -199,6 +194,11 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
 }
 
 enum PLSParser {
+    static func requiresResolution(_ url: URL) -> Bool {
+        let path = url.path.lowercased()
+        return path.hasSuffix(".pls") || path.hasSuffix(".m3u")
+    }
+
     /// Returns the first usable stream URL from a PLS or M3U playlist body.
     static func firstStreamURL(in body: String) -> URL? {
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -211,7 +211,7 @@ enum PLSParser {
                 let s = line.trimmingCharacters(in: .whitespaces)
                 if let range = s.range(of: "^File\\d+=", options: .regularExpression) {
                     let urlString = String(s[range.upperBound...])
-                    if let url = URL(string: urlString), url.scheme?.hasPrefix("http") == true {
+                    if let url = URL(string: urlString), url.scheme?.lowercased() == "https", url.host?.isEmpty == false {
                         return url
                     }
                 }
@@ -221,7 +221,7 @@ enum PLSParser {
         for line in lines {
             let s = line.trimmingCharacters(in: .whitespaces)
             if s.isEmpty || s.hasPrefix("#") { continue }
-            if let url = URL(string: s), url.scheme?.hasPrefix("http") == true {
+            if let url = URL(string: s), url.scheme?.lowercased() == "https", url.host?.isEmpty == false {
                 return url
             }
         }

@@ -220,12 +220,10 @@ final class WhatsNewWindow: NSWindow {
         let separatorSpace: CGFloat = 24
         let cardHeight = pad + headerHeight + separatorSpace + totalItemsHeight + pad - 16
 
-        let card = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: cardHeight))
+        let card = ReleaseCardView(frame: NSRect(x: 0, y: 0, width: width, height: cardHeight))
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
         card.layer?.cornerRadius = 10
         card.layer?.borderWidth = 1
-        card.layer?.borderColor = NSColor.separatorColor.cgColor
 
         var y = pad
 
@@ -254,9 +252,8 @@ final class WhatsNewWindow: NSWindow {
         y += headerHeight
 
         // Separator
-        let sep = NSView(frame: NSRect(x: pad, y: y, width: innerWidth, height: 1))
-        sep.wantsLayer = true
-        sep.layer?.backgroundColor = NSColor.separatorColor.cgColor
+        let sep = NSBox(frame: NSRect(x: pad, y: y, width: innerWidth, height: 1))
+        sep.boxType = .separator
         card.addSubview(sep)
 
         y += separatorSpace
@@ -327,5 +324,21 @@ final class WhatsNewWindow: NSWindow {
             attributes: attrs
         )
         return max(ceil(rect.height) + 4, 22)
+    }
+}
+
+private final class ReleaseCardView: FlippedView {
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+            layer?.borderColor = NSColor.separatorColor.cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 }
