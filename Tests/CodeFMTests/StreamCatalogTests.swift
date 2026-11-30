@@ -236,6 +236,41 @@ extension StreamCatalogTests {
         try [catalogData([]), catalogData([["id": "broken"]]), catalogData([entry()], version: 2)]
     }
 
+    func test_refreshCreatesCacheDirectoryOnlyForAcceptedResponse() throws {
+        let data = try catalogData([entry()])
+        try withCache { baseURL in
+            let cacheURL = baseURL.deletingLastPathComponent()
+                .appendingPathComponent("missing/streams.json")
+            let directory = cacheURL.deletingLastPathComponent()
+            for status in [503, 200] {
+                let refreshed = expectation(description: "refresh status \(status)")
+                StreamCatalog.refreshRemoteInBackground(cacheURL: cacheURL, fetch: response(data, status: status)) { _ in
+                    refreshed.fulfill()
+                }
+                wait(for: [refreshed], timeout: 2)
+                XCTAssertEqual(FileManager.default.fileExists(atPath: directory.path), status == 200)
+            }
+            XCTAssertEqual(try Data(contentsOf: cacheURL), data)
+        }
+    }
+
+    func test_refreshReplacesCacheWithoutMutatingExistingReader() throws {
+        let original = try catalogData([entry(id: "original")])
+        let replacement = try catalogData([entry()])
+        try withCache { cacheURL in
+            try original.write(to: cacheURL)
+            let reader = try FileHandle(forReadingFrom: cacheURL)
+            defer { try? reader.close() }
+            let refreshed = expectation(description: "cache replaced")
+            StreamCatalog.refreshRemoteInBackground(cacheURL: cacheURL, fetch: response(replacement)) { _ in
+                refreshed.fulfill()
+            }
+            wait(for: [refreshed], timeout: 2)
+            XCTAssertEqual(try Data(contentsOf: cacheURL), replacement)
+            XCTAssertEqual(try reader.readToEnd(), original)
+        }
+    }
+
     func test_launchResponseDeterminesImmediateNetworkRecoveryEligibility() throws {
         let data = try catalogData([entry()])
         let updated = try StreamCatalog.decode(from: data)

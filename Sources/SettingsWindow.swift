@@ -10,7 +10,6 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     private var catalog: StreamCatalog
     private let settings: Settings
     private let hotkeyRegistration: HotkeyRegistration
-    private weak var player: StreamPlayer?
 
     private var contentStack: NSStackView!
     private var libraryStack: NSStackView!
@@ -24,14 +23,12 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     private var playAtStartCheckbox: NSButton!
     private var hotkeyRecorder: HotkeyRecorderView!
 
-    var onSetDefaultStream: ((String?) -> Void)?       // nil = clear (use catalog default)
     var onPlayStream: ((Stream) -> Void)?
 
-    init(catalog: StreamCatalog, settings: Settings, player: StreamPlayer, hotkeyRegistration: HotkeyRegistration) {
+    init(catalog: StreamCatalog, settings: Settings, hotkeyRegistration: HotkeyRegistration) {
         self.catalog = catalog
         self.settings = settings
         self.hotkeyRegistration = hotkeyRegistration
-        self.player = player
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 520, height: 640),
@@ -111,7 +108,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         contentStack.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
         contentStack.translatesAutoresizingMaskIntoConstraints = false
 
-        libraryStack = makeSectionStack(header: "Stream Library")
+        libraryStack = makeSectionStack()
         populateLibrary()
 
         NotificationCenter.default.addObserver(
@@ -121,10 +118,10 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             object: nil
         )
 
-        startupStack = makeSectionStack(header: "Startup")
+        startupStack = makeSectionStack()
         populateStartup()
 
-        generalStack = makeSectionStack(header: "General")
+        generalStack = makeSectionStack()
         populateGeneral()
 
         contentStack.addArrangedSubview(libraryStack)
@@ -151,15 +148,12 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         window?.contentView = scroll
     }
 
-    private func makeSectionStack(header: String) -> NSStackView {
+    private func makeSectionStack() -> NSStackView {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
 
-        let label = NSTextField(labelWithString: header)
-        label.font = .systemFont(ofSize: 16, weight: .semibold)
-        stack.addArrangedSubview(label)
         return stack
     }
 
@@ -240,14 +234,12 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         guard let id = sender.identifier?.rawValue else { return }
         settings.defaultStreamId = id
         settings.lastNonRandomStreamId = id
-        onSetDefaultStream?(id)
         populateLibrary()
         refreshDefaultStreamSummary()
         randomOnLaunchCheckbox?.state = .off
     }
 
     private func populateStartup() {
-        startupStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let label = NSTextField(labelWithString: "Startup")
         label.font = .systemFont(ofSize: 16, weight: .semibold)
         startupStack.addArrangedSubview(label)
@@ -286,7 +278,6 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     }
 
     private func populateGeneral() {
-        generalStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let label = NSTextField(labelWithString: "General")
         label.font = .systemFont(ofSize: 16, weight: .semibold)
         generalStack.addArrangedSubview(label)

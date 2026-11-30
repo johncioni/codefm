@@ -208,10 +208,9 @@ final class SettingsWindowTests: XCTestCase {
         let settings = Settings(defaults: defaults)
         settings.registerDefaults()
         let catalog = try StreamCatalog.loadBundled()
-        let player = StreamPlayer(initialStream: catalog.streams[0], sourceFactory: { _ in SettingsTestSource() })
         let registration = HotkeyRegistration(settings: settings, register: registrar.register,
                                               unregister: registrar.unregister)
-        return (SettingsWindow(catalog: catalog, settings: settings, player: player,
+        return (SettingsWindow(catalog: catalog, settings: settings,
                                hotkeyRegistration: registration), settings, defaults)
     }
 }
@@ -228,13 +227,4 @@ private final class TestHotkeyRegistrar {
     }
 
     func unregister() { active = nil }
-}
-
-private final class SettingsTestSource: StreamSource {
-    var state: PlayerState = .stopped
-    var onStateChange: ((PlayerState) -> Void)?
-    var volume: Float = 1
-    func play() {}
-    func stop() {}
-    func dispose() {}
 }

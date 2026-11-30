@@ -97,7 +97,7 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
 
             if let error {
                 if (error as? URLError)?.code == .cancelled { return }
-                Self.logger.warning("Playlist fetch failed: \(error.localizedDescription)")
+                Self.logger.warning("Playlist fetch failed: \(error.localizedDescription, privacy: .public)")
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !self.isDisposed, self.resolveGeneration == generation else { return }
                     self.resolveTask = nil
@@ -110,7 +110,7 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
                 let body = String(data: data, encoding: .utf8),
                 let resolved = PLSParser.firstStreamURL(in: body)
             else {
-                Self.logger.warning("Could not parse playlist from \(self.url)")
+                Self.logger.warning("Could not parse playlist from \(self.url, privacy: .public)")
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !self.isDisposed, self.resolveGeneration == generation else { return }
                     self.resolveTask = nil

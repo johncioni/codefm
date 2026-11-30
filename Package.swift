@@ -16,6 +16,8 @@ let package = Package(
                 "Tests",
                 "Scripts",
                 "docs",
+                "design",
+                "renovate.json5",
                 "build",
                 "Resources/AppIcon.icns",
                 "Resources/AppIcon.png",

@@ -193,7 +193,7 @@ The app is ad-hoc signed and not notarized. On macOS 15 or later, open the app o
 
 ## How it works
 
-Code FM plays a curated catalog of live stations defined in `Resources/streams.json`. The app ships with that file and caches updates from this repo's `main` branch in `~/Library/Application Support/Code FM/`, so new stations arrive without an app update. Refreshes run at launch, when the current station goes Offline, on wake or network return, and every six hours.
+Code FM plays a curated catalog of live stations defined in `Resources/streams.json`. The app ships with that file and caches updates from this repo's `main` branch in `~/Library/Containers/com.johncioni.codefm/Data/Library/Application Support/Code FM/`, so new stations arrive without an app update. Refreshes run at launch, when the current station goes Offline, on wake or network return, and every six hours.
 
 YouTube live stations play through an embedded WebKit view running the YouTube iframe API. The view stays off-screen and renders no video. SomaFM stations are direct audio streams that AVPlayer plays, after resolving a `.pls` or `.m3u` playlist to its stream URL when the catalog points at one.
 

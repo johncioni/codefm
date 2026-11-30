@@ -207,14 +207,13 @@ final class StatusBarController: NSObject {
 
     func openSettingsWindow(section: SettingsSection) {
         if settingsWindowController == nil {
-            let win = SettingsWindow(catalog: catalog, settings: .shared, player: streamPlayer,
+            let win = SettingsWindow(catalog: catalog, settings: .shared,
                                      hotkeyRegistration: hotkeyRegistration)
             win.onPlayStream = { [weak self] stream in
                 guard let self else { return }
                 self.isLaunchStreamProvisional = false
                 self.streamPlayer.load(stream: stream, autoplay: true)
             }
-            win.onSetDefaultStream = { _ in /* persisted by the window directly */ }
             settingsWindowController = win
         }
         activateApp()

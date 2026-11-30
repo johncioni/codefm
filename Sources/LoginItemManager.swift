@@ -21,7 +21,7 @@ final class LoginItemManager {
             }
             return true
         } catch {
-            logger.error("Failed to \(enabled ? "register" : "unregister") login item: \(error.localizedDescription)")
+            logger.error("Failed to \(enabled ? "register" : "unregister") login item: \(error.localizedDescription, privacy: .public)")
             return false
         }
     }

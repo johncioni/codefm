@@ -24,13 +24,19 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources"
 
 mv "build/$TARGET_NAME" "$APP_BUNDLE/Contents/MacOS/$DISPLAY_NAME"
-cp Resources/Info.plist "$APP_BUNDLE/Contents/"
-cp Resources/AppIcon.icns "$APP_BUNDLE/Contents/Resources/"
-cp Resources/streams.json "$APP_BUNDLE/Contents/Resources/"
+install -m 644 Resources/Info.plist "$APP_BUNDLE/Contents/"
+install -m 644 Resources/AppIcon.icns "$APP_BUNDLE/Contents/Resources/"
+install -m 644 Resources/streams.json "$APP_BUNDLE/Contents/Resources/"
 
 echo "Signing app bundle..."
-codesign --deep --force --sign - --entitlements Resources/CodeFM.entitlements "$APP_BUNDLE"
+codesign --force --sign - --options runtime --entitlements Resources/CodeFM.entitlements "$APP_BUNDLE"
+
+VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist")
+RELEASE_ZIP="build/Code-FM-$VERSION.zip"
+echo "Creating release zip..."
+ditto -c -k --norsrc --keepParent "$APP_BUNDLE" "$RELEASE_ZIP"
 
 echo "Done: $APP_BUNDLE"
+echo "Release: $RELEASE_ZIP"
 echo "Run:  open \"$APP_BUNDLE\""
 echo "Install: cp -r \"$APP_BUNDLE\" /Applications/"
