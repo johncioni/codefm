@@ -7,7 +7,7 @@ Newest first. Format and rules: `README.md` in this directory.
 A no-answer probe (offline, timeout, 429, 5xx) keeps health as it was, never
 overrides a definite answer, and queues a re-check on reconnect or wake. The
 YouTube fallback hides a station only if both URLs definitely fail; a
-provisional launch pick isn't replaced by a no-answer station. PR TBD.
+provisional launch pick isn't replaced by a no-answer station. PR #75.
 
 ## 2026-11-29 The catalog on main must stay readable by every installed build
 
