@@ -3,13 +3,14 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusBarController: StatusBarController?
     private var streamPlayer: StreamPlayer?
+    private var connectivityMonitor: ConnectivityMonitor?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Settings.shared.registerDefaults()
 
         let catalog = StreamCatalog.loadAtLaunch { [weak self] refreshed in
             self?.statusBarController?.applyUpdatedCatalog(refreshed)
-            StreamHealthMonitor.shared.checkAll(catalog: refreshed)
+            StreamHealthMonitor.shared.checkUpdatedCatalog(refreshed)
         }
         StreamHealthMonitor.shared.checkAll(catalog: catalog)
 
@@ -28,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isLaunchStreamProvisional: Settings.shared.defaultStreamId == DefaultStreamResolver.randomSentinel
         )
         statusBarController = controller
+        connectivityMonitor = ConnectivityMonitor()
 
         if Settings.shared.playAtStart {
             streamPlayer.togglePlayback()

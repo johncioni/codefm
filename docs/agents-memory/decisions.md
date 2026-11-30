@@ -2,6 +2,13 @@
 
 Newest first. Format and rules: `README.md` in this directory.
 
+## 2026-11-29 Station health changes only on a definite server answer
+
+A no-answer probe (offline, timeout, 429, 5xx) keeps health as it was, never
+overrides a definite answer, and queues a re-check on reconnect or wake. The
+YouTube fallback hides a station only if both URLs definitely fail; a
+provisional launch pick isn't replaced by a no-answer station. PR #75.
+
 ## 2026-11-29 The catalog on main must stay readable by every installed build
 
 Every installed build reads `streams.json` from `main`. Builds after 1.4.6

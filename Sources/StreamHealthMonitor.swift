@@ -14,8 +14,14 @@ final class StreamHealthMonitor {
     private let logger = Logger(subsystem: "com.johncioni.codefm", category: "StreamHealth")
     private let queue = DispatchQueue(label: "com.johncioni.codefm.streamhealth", attributes: .concurrent)
     private var unavailable: Set<String> = []
-    // Latest definition checkAll saw for each station id.
+    // Latest catalog definitions, used to reject probes of replaced stations.
     private var definitions: [String: StreamType] = [:]
+    private var streams: [Stream] = []
+    private var noAnswer: Set<String> = []
+    // Only definite answers advance the ordering of applied health results.
+    private var lastProbeResult: [String: Int] = [:]
+    private let notificationCenter: NotificationCenter
+    private var recoveryObservers: [NSObjectProtocol] = []
     // Numbers probe starts and player reports in one order, so a probe
     // that started before the player's latest report on its station is
     // known to be older.
@@ -28,10 +34,34 @@ final class StreamHealthMonitor {
     private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 
-    private init() {}
+    typealias RequestCompletion = (Data?, URLResponse?, Error?) -> Void
+    typealias RequestLoader = (URLRequest, @escaping RequestCompletion) -> Void
+    private let loadRequest: RequestLoader
+
+    init(notificationCenter: NotificationCenter = .default, loadRequest: @escaping RequestLoader = { request, completion in
+        URLSession.shared.dataTask(with: request, completionHandler: completion).resume()
+    }) {
+        self.loadRequest = loadRequest
+        self.notificationCenter = notificationCenter
+        recoveryObservers = [.codeFMNetworkCameBack, .codeFMDidWake].map { name in
+            notificationCenter.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                self?.recheckAfterRecovery()
+            }
+        }
+    }
+
+    deinit {
+        recoveryObservers.forEach { notificationCenter.removeObserver($0) }
+    }
 
     var unavailableIds: Set<String> {
         queue.sync { unavailable }
+    }
+
+    /// Stations awaiting a definite probe answer, kept visible but skipped for
+    /// automatic provisional replacements until a server answers.
+    var noAnswerIds: Set<String> {
+        queue.sync { noAnswer }
     }
 
     func isAvailable(_ stream: Stream) -> Bool {
@@ -67,14 +97,31 @@ final class StreamHealthMonitor {
     /// change notification fires at most once per stream as results come in.
     /// Records each station's definition so a probe of an older one still in flight is ignored.
     func checkAll(catalog: StreamCatalog) {
-        queue.sync(flags: .barrier) {
-            for stream in catalog.streams {
+        checkCatalog(catalog, onlyChanged: false)
+    }
+
+    /// A failed refresh returns the launch catalog, so it naturally schedules no probes.
+    func checkUpdatedCatalog(_ catalog: StreamCatalog) {
+        checkCatalog(catalog, onlyChanged: true)
+    }
+
+    private func checkCatalog(_ catalog: StreamCatalog, onlyChanged: Bool) {
+        let toProbe: [Stream] = queue.sync(flags: .barrier) {
+            let changed = catalog.streams.filter { !onlyChanged || definitions[$0.id] != $0.type }
+            streams = catalog.streams
+            for stream in streams {
                 definitions[stream.id] = stream.type
             }
+            return changed
         }
-        for stream in catalog.streams {
-            probe(stream)
+        toProbe.forEach(probe)
+    }
+
+    private func recheckAfterRecovery() {
+        let toProbe = queue.sync {
+            streams.filter { unavailable.contains($0.id) || noAnswer.contains($0.id) }
         }
+        toProbe.forEach(probe)
     }
 
     /// Re-probe a single stream — used by the Settings "Refresh availability" button.
@@ -121,72 +168,70 @@ final class StreamHealthMonitor {
 
     private func probeYouTube(stream: Stream, startedAt: Int, videoId: String, channelLiveUrl: URL, liveFallback: Bool) {
         guard let url = URL(string: "https://www.youtube.com/watch?v=\(videoId)") else {
-            // Pinned videoId is malformed — use the channel only when allowed.
             if liveFallback {
-                probeChannelLive(stream: stream, startedAt: startedAt, channelLiveUrl: channelLiveUrl)
+                probeChannelLive(stream: stream, startedAt: startedAt, channelLiveUrl: channelLiveUrl, pinned: .noAnswer)
             } else {
-                applyResult(stream, startedAt: startedAt, available: false)
+                applyResult(stream, startedAt: startedAt, result: .noAnswer)
             }
             return
         }
-        fetchIndicatesLive(url: url) { [weak self] live in
+        fetchIndicatesLive(url: url) { [weak self] result in
             guard let self else { return }
-            if live {
-                self.applyResult(stream, startedAt: startedAt, available: true)
-            } else if liveFallback {
-                // A stale/ended pinned video can recover through the channel's
-                // current broadcast only when the catalog allows that fallback,
-                // mirroring YouTubeStreamSource.resolveCurrentLiveVideoId.
-                self.probeChannelLive(stream: stream, startedAt: startedAt, channelLiveUrl: channelLiveUrl)
+            if result != .live && liveFallback {
+                // Either playable URL proves availability; both must definitely
+                // fail before the station can be marked unavailable.
+                self.probeChannelLive(stream: stream, startedAt: startedAt, channelLiveUrl: channelLiveUrl, pinned: result)
             } else {
-                self.applyResult(stream, startedAt: startedAt, available: false)
+                self.applyResult(stream, startedAt: startedAt, result: result)
             }
         }
     }
 
-    private func probeChannelLive(stream: Stream, startedAt: Int, channelLiveUrl: URL) {
-        fetchIndicatesLive(url: channelLiveUrl, predicate: Self.htmlShowsLiveBroadcast) { [weak self] live in
-            self?.applyResult(stream, startedAt: startedAt, available: live)
+    private func probeChannelLive(stream: Stream, startedAt: Int, channelLiveUrl: URL, pinned: ProbeResult) {
+        fetchIndicatesLive(url: channelLiveUrl, predicate: Self.htmlShowsLiveBroadcast) { [weak self] result in
+            self?.applyResult(stream, startedAt: startedAt, result: pinned.combiningFallback(result))
         }
     }
 
-    /// Fetch `url` with the Safari UA and report whether its HTML indicates a live stream.
-    private func fetchIndicatesLive(url: URL, predicate: @escaping (String) -> Bool = StreamHealthMonitor.htmlIndicatesLive, completion: @escaping (Bool) -> Void) {
+    /// Fetch `url` with the Safari UA; distinguish an answer from a failed request.
+    private func fetchIndicatesLive(url: URL, predicate: @escaping (String) -> Bool = StreamHealthMonitor.htmlIndicatesLive, completion: @escaping (ProbeResult) -> Void) {
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        URLSession.shared.dataTask(with: request) { data, _, _ in
-            let live = data
-                .flatMap { String(data: $0, encoding: .utf8) }
-                .map(predicate) ?? false
-            completion(live)
-        }.resume()
+        loadRequest(request) { data, response, error in
+            completion(ProbeResult.classify(data: data, response: response, error: error, predicate: predicate))
+        }
     }
 
     private func probeDirectAudio(stream: Stream, startedAt: Int, url: URL) {
         var request = URLRequest(url: url)
         request.timeoutInterval = 5
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
-            guard let self else { return }
-            let ok = (response as? HTTPURLResponse)?.statusCode == 200
-                && (data.map { String(data: $0, encoding: .utf8)?.contains("File1=") ?? false } ?? false)
-            self.applyResult(stream, startedAt: startedAt, available: ok)
-        }.resume()
+        loadRequest(request) { [weak self] data, response, error in
+            let result = ProbeResult.classify(data: data, response: response, error: error) { $0.contains("File1=") }
+            self?.applyResult(stream, startedAt: startedAt, result: result)
+        }
     }
 
-    private func applyResult(_ stream: Stream, startedAt: Int, available: Bool) {
+    private func applyResult(_ stream: Stream, startedAt: Int, result: ProbeResult) {
         let didChange: Bool? = queue.sync(flags: .barrier) {
             guard ProbeResultPolicy.shouldApply(probed: stream.type, current: definitions[stream.id]),
-                  ProbeResultPolicy.startedAfterPlayerReport(startedAt: startedAt, lastPlayerReport: lastPlayerReport[stream.id])
+                  ProbeResultPolicy.startedAfterPlayerReport(startedAt: startedAt, lastPlayerReport: lastPlayerReport[stream.id]),
+                  ProbeResultPolicy.isNewerResult(startedAt: startedAt, lastProbeResult: lastProbeResult[stream.id])
             else { return nil }
-            return available ? unavailable.remove(stream.id) != nil : unavailable.insert(stream.id).inserted
+            if result == .noAnswer {
+                noAnswer.insert(stream.id)
+                return false
+            }
+            lastProbeResult[stream.id] = startedAt
+            noAnswer.remove(stream.id)
+            return result == .live ? unavailable.remove(stream.id) != nil : unavailable.insert(stream.id).inserted
         }
         guard let didChange else {
             logger.info("Ignored a stale probe: \(stream.id, privacy: .public)")
             return
         }
-        if didChange { announce(stream.id, available: available) }
+        if didChange { announce(stream.id, available: result == .live) }
     }
 
     /// Numbers a player report in the order probes start. Call only inside a
@@ -206,8 +251,9 @@ final class StreamHealthMonitor {
     }
 
     private func postChange() {
+        let center = notificationCenter
         DispatchQueue.main.async {
-            NotificationCenter.default.post(name: .codeFMStreamHealthChanged, object: nil)
+            center.post(name: .codeFMStreamHealthChanged, object: nil)
         }
     }
 }
@@ -226,7 +272,31 @@ enum ProbeResultPolicy {
         current == nil || current == probed
     }
 
+    static func isNewerResult(startedAt: Int, lastProbeResult: Int?) -> Bool {
+        lastProbeResult.map { $0 < startedAt } ?? true
+    }
+
     static func startedAfterPlayerReport(startedAt: Int, lastPlayerReport: Int?) -> Bool {
         lastPlayerReport.map { $0 < startedAt } ?? true
+    }
+}
+
+/// Only a complete HTTP answer can establish availability.
+enum ProbeResult: Equatable {
+    case live, notLive, noAnswer
+
+    static func classify(data: Data?, response: URLResponse?, error: Error?, predicate: (String) -> Bool) -> ProbeResult {
+        guard error == nil, let http = response as? HTTPURLResponse else { return .noAnswer }
+        if (400..<500).contains(http.statusCode), http.statusCode != 429 { return .notLive }
+        guard http.statusCode == 200, let data, let body = String(data: data, encoding: .utf8) else {
+            return .noAnswer
+        }
+        return predicate(body) ? .live : .notLive
+    }
+
+    func combiningFallback(_ fallback: ProbeResult) -> ProbeResult {
+        if self == .live || fallback == .live { return .live }
+        if self == .notLive && fallback == .notLive { return .notLive }
+        return .noAnswer
     }
 }

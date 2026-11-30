@@ -47,28 +47,44 @@ final class RandomPickerTests: XCTestCase {
     func test_provisionalOfflineStreamGetsAvailableReplacement() {
         let catalog = makeCatalog(ids: ["a", "b", "c"])
         XCTAssertEqual(RandomLaunchPolicy.replacement(
-            in: catalog, currentStreamId: "a", unavailableIds: ["a", "b"], isProvisional: true
+            in: catalog, currentStreamId: "a", unavailableIds: ["a", "b"], noAnswerIds: [], isProvisional: true
+        )?.id, "c")
+    }
+
+    func test_provisionalOfflineStreamDoesNotWalkUnansweredStations() {
+        let catalog = makeCatalog(ids: ["a", "b", "c"])
+        XCTAssertNil(RandomLaunchPolicy.replacement(
+            in: catalog, currentStreamId: "a", unavailableIds: ["a"],
+            noAnswerIds: ["a", "b", "c"], isProvisional: true
+        ))
+    }
+
+    func test_provisionalReplacementSkipsUnansweredStationButAllowsOtherCandidates() {
+        let catalog = makeCatalog(ids: ["a", "b", "c", "d"])
+        XCTAssertEqual(RandomLaunchPolicy.replacement(
+            in: catalog, currentStreamId: "a", unavailableIds: ["a", "d"],
+            noAnswerIds: ["b"], isProvisional: true
         )?.id, "c")
     }
 
     func test_settledStreamIsNotReplaced() {
         let catalog = makeCatalog(ids: ["a", "b"])
         XCTAssertNil(RandomLaunchPolicy.replacement(
-            in: catalog, currentStreamId: "a", unavailableIds: ["a"], isProvisional: false
+            in: catalog, currentStreamId: "a", unavailableIds: ["a"], noAnswerIds: [], isProvisional: false
         ))
     }
 
     func test_anotherOfflineStreamDoesNotReplaceCurrentStream() {
         let catalog = makeCatalog(ids: ["a", "b", "c"])
         XCTAssertNil(RandomLaunchPolicy.replacement(
-            in: catalog, currentStreamId: "a", unavailableIds: ["b"], isProvisional: true
+            in: catalog, currentStreamId: "a", unavailableIds: ["b"], noAnswerIds: [], isProvisional: true
         ))
     }
 
     func test_noReplacementWhenNoOtherStationIsAvailable() {
         let catalog = makeCatalog(ids: ["a", "b"])
         XCTAssertNil(RandomLaunchPolicy.replacement(
-            in: catalog, currentStreamId: "a", unavailableIds: ["a", "b"], isProvisional: true
+            in: catalog, currentStreamId: "a", unavailableIds: ["a", "b"], noAnswerIds: [], isProvisional: true
         ))
     }
 }

@@ -40,9 +40,10 @@ enum RandomLaunchPolicy {
         in catalog: StreamCatalog,
         currentStreamId: String,
         unavailableIds: Set<String>,
+        noAnswerIds: Set<String>,
         isProvisional: Bool
     ) -> Stream? {
         guard isProvisional, unavailableIds.contains(currentStreamId) else { return nil }
-        return RandomPicker.pick(from: catalog, excluding: unavailableIds.union([currentStreamId]))
+        return RandomPicker.pick(from: catalog, excluding: unavailableIds.union(noAnswerIds).union([currentStreamId]))
     }
 }
