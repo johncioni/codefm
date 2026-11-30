@@ -1,14 +1,14 @@
 import AppKit
 
 final class WhatsNewWindow: NSWindow {
-    private struct Release {
+    struct Release {
         let version: String
         let date: String
         let isLatest: Bool
         let entries: [(tag: String, tagColor: NSColor, items: [String])]
     }
 
-    private static let releases: [Release] = [
+    static let releases: [Release] = [
         Release(version: "1.4.6", date: "10/8/26", isLatest: true, entries: [
             (tag: "FIXED", tagColor: .systemGreen, items: [
                 "A station that starts playing before its launch availability check finishes no longer disappears from the menu if that check fails.",
