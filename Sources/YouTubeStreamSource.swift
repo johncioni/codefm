@@ -11,6 +11,8 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     private var videoId: String
     private let channelLiveUrl: URL
     private let liveFallback: Bool
+    private let makeWebView: (WKWebViewConfiguration) -> WKWebView
+    private let resolveLiveVideo: (URL, @escaping (String?) -> Void) -> Void
 
     private var webView: WKWebView?
     private var playerWindow: NSWindow?
@@ -23,6 +25,8 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     private(set) var isPausedByPlayer = false
     private var playbackTimer: Timer?
     private var bufferTimer: Timer?
+    private var apiTimer: Timer?
+    private var isDisposed = false
 
     var volume: Float = 1.0 {
         didSet { sendVolumeToPlayer() }
@@ -34,16 +38,23 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         didSet { if oldValue != state { onStateChange?(state) } }
     }
 
-    init(videoId: String, channelLiveUrl: URL, liveFallback: Bool) {
+    init(videoId: String, channelLiveUrl: URL, liveFallback: Bool,
+         resolveLiveVideo: @escaping (URL, @escaping (String?) -> Void) -> Void = YouTubeStreamSource.resolveCurrentLiveVideoId,
+         makeWebView: @escaping (WKWebViewConfiguration) -> WKWebView = {
+             WKWebView(frame: NSRect(x: 0, y: 0, width: playerSize, height: playerSize), configuration: $0)
+         }) {
         self.videoId = videoId
         self.channelLiveUrl = channelLiveUrl
         self.liveFallback = liveFallback
+        self.makeWebView = makeWebView
+        self.resolveLiveVideo = resolveLiveVideo
         super.init()
     }
 
     deinit { teardownWebView() }
 
     func play() {
+        guard !isDisposed else { return }
         fallbackGate.reset()
         didRebuildAfterProcessExit = false
         isPlayRequested = true
@@ -60,19 +71,22 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         isPlayRequested = false
         isPausedByPlayer = false
         shouldPlayWhenReady = false
-        cancelPlaybackTimer()
-        cancelBufferTimer()
-        guard webView != nil else { state = .stopped; return }
-        evaluatePlayerScript("window.CodeFMPlayer && window.CodeFMPlayer.stop();")
+        teardownWebView()
         state = .stopped
     }
 
-    func dispose() { teardownWebView() }
+    func dispose() {
+        isDisposed = true
+        isPlayRequested = false
+        shouldPlayWhenReady = false
+        fallbackGate.reset()
+        teardownWebView()
+    }
 
     /// Warm up the WebKit + iframe-API + cueVideoById pipeline without auto-playing.
     /// Called at launch when playAtStart is false so the first click feels instant.
     func prefetch() {
-        guard webView == nil else { return }
+        guard !isDisposed, webView == nil else { return }
         loadPlayerIfNeeded()
     }
 
@@ -105,8 +119,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         configuration.allowsAirPlayForMediaPlayback = false
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
 
-        let playerFrame = NSRect(x: 0, y: 0, width: Self.playerSize, height: Self.playerSize)
-        let webView = WKWebView(frame: playerFrame, configuration: configuration)
+        let webView = makeWebView(configuration)
         webView.navigationDelegate = self
         self.webView = webView
 
@@ -125,24 +138,42 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         playerWindow = window
 
         webView.loadHTMLString(playerHTML(), baseURL: URL(string: Self.playerOrigin))
+        apiTimer = Timer.scheduledTimer(withTimeInterval: Self.playbackStartTimeout, repeats: false) { [weak self] timer in
+            guard self?.apiTimer === timer else { return }
+            self?.iframeAPITimedOut()
+        }
+    }
+
+    func iframeAPITimedOut() {
+        apiTimer?.invalidate()
+        apiTimer = nil
+        loadFailed = true
+        if isPlayRequested && (state == .loading || state == .playing) { handleLoadFailure() }
+    }
+
+    private func goOffline() {
+        shouldPlayWhenReady = false
+        fallbackGate.reset()
+        teardownWebView()
+        state = .offline
     }
 
     private func handleLoadFailure() {
         guard liveFallback else {
-            state = .offline
+            goOffline()
             return
         }
         switch fallbackGate.failure() {
         case .ignore:
             return
         case .goOffline:
-            state = .offline
+            goOffline()
         case let .resolve(token):
-            resolveCurrentLiveVideoId { [weak self] newId in
+            resolveLiveVideo(channelLiveUrl) { [weak self] newId in
                 guard let self, self.fallbackGate.complete(token: token) else { return }
                 switch LiveLookupAction.decide(resolvedId: newId, currentId: self.videoId, isPlayRequested: self.isPlayRequested, state: self.state) {
                 case .goOffline:
-                    self.state = .offline
+                    self.goOffline()
                 case let .reload(resolvedId, autoplay):
                     // Reload the iframe player with the resolved videoId so our
                     // CodeFMPlayer JS shim is still in place.
@@ -172,7 +203,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     /// Fetch the channel/live page and extract the currently-broadcasting videoId.
     /// Lightweight regex over the HTML — avoids loading the watch page in WKWebView
     /// (which would lose our CodeFMPlayer JS shim).
-    private func resolveCurrentLiveVideoId(completion: @escaping (String?) -> Void) {
+    private static func resolveCurrentLiveVideoId(channelLiveUrl: URL, completion: @escaping (String?) -> Void) {
         var request = URLRequest(url: channelLiveUrl)
         request.timeoutInterval = 8
         request.setValue(
@@ -202,25 +233,33 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
 
     private func startPlaybackTimer() {
         cancelPlaybackTimer()
-        playbackTimer = Timer.scheduledTimer(withTimeInterval: Self.playbackStartTimeout, repeats: false) { [weak self] _ in
-            guard let self else { return }
-            self.playbackTimer = nil
-            guard self.state == .loading else { return }
-            if !self.isPlayerReady { self.loadFailed = true }
-            self.shouldPlayWhenReady = false
-            self.handleLoadFailure()
+        playbackTimer = Timer.scheduledTimer(withTimeInterval: Self.playbackStartTimeout, repeats: false) { [weak self] timer in
+            guard self?.playbackTimer === timer else { return }
+            self?.playbackTimedOut()
         }
+    }
+
+    func playbackTimedOut() {
+        cancelPlaybackTimer()
+        guard state == .loading else { return }
+        if !isPlayerReady { loadFailed = true }
+        shouldPlayWhenReady = false
+        handleLoadFailure()
     }
 
     private func startBufferTimer() {
         cancelBufferTimer()
-        bufferTimer = Timer.scheduledTimer(withTimeInterval: Self.bufferingHangTimeout, repeats: false) { [weak self] _ in
-            guard let self else { return }
-            self.bufferTimer = nil
-            guard self.state == .playing else { return }
-            self.loadFailed = true
-            self.handleLoadFailure()
+        bufferTimer = Timer.scheduledTimer(withTimeInterval: Self.bufferingHangTimeout, repeats: false) { [weak self] timer in
+            guard self?.bufferTimer === timer else { return }
+            self?.bufferingTimedOut()
         }
+    }
+
+    func bufferingTimedOut() {
+        cancelBufferTimer()
+        guard state == .playing else { return }
+        loadFailed = true
+        handleLoadFailure()
     }
 
     private func cancelBufferTimer() { bufferTimer?.invalidate(); bufferTimer = nil }
@@ -229,6 +268,9 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     private func teardownWebView() {
         cancelPlaybackTimer()
         cancelBufferTimer()
+        apiTimer?.invalidate()
+        apiTimer = nil
+        evaluatePlayerScript("window.CodeFMPlayer && window.CodeFMPlayer.stop();")
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "codeFM")
@@ -256,11 +298,19 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         webView?.evaluateJavaScript(script) { _, error in completion?(error == nil) }
     }
 
-    private func handlePlayerMessage(_ message: [String: Any]) {
+    func handlePlayerMessage(_ message: [String: Any], from webView: WKWebView) {
+        guard !isDisposed, self.webView === webView else { return }
         guard let type = message["type"] as? String else { return }
         switch type {
+        case "apiReady":
+            apiTimer?.invalidate()
+            apiTimer = nil
+        case "apiLoadFailed":
+            iframeAPITimedOut()
         case "ready":
             guard state != .offline else { return }
+            apiTimer?.invalidate()
+            apiTimer = nil
             isPlayerReady = true
             loadFailed = false
             sendVolumeToPlayer()
@@ -279,6 +329,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     private func updateState(named stateName: String) {
         switch stateName {
         case "playing":
+            guard isPlayRequested else { return }
             cancelPlaybackTimer()
             cancelBufferTimer()
             loadFailed = false
@@ -355,6 +406,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
             };
 
             window.onYouTubeIframeAPIReady = function() {
+              post({ type: "apiReady" });
               player = new YT.Player("player", {
                 width: \(playerSize), height: \(playerSize),
                 videoId: videoId,
@@ -384,7 +436,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
               });
             };
           </script>
-          <script src="https://www.youtube.com/iframe_api"></script>
+          <script src="https://www.youtube.com/iframe_api" onerror="post({ type: 'apiLoadFailed' })"></script>
         </body>
         </html>
         """
@@ -393,16 +445,19 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     // MARK: - WKNavigationDelegate
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard self.webView === webView else { return }
         loadFailed = true
         handleLoadFailure()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard self.webView === webView else { return }
         loadFailed = true
         handleLoadFailure()
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard self.webView === webView else { return }
         switch ProcessExitAction.decide(isPlayRequested: isPlayRequested, state: state, didRebuild: didRebuildAfterProcessExit) {
         case .teardown:
             teardownWebView()
@@ -430,7 +485,8 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         guard message.name == "codeFM",
               message.frameInfo.isMainFrame,
               let body = message.body as? [String: Any] else { return }
-        handlePlayerMessage(body)
+        guard let webView = message.webView else { return }
+        handlePlayerMessage(body, from: webView)
     }
 }
 

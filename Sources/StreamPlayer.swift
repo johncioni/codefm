@@ -14,6 +14,7 @@ final class StreamPlayer {
     /// replaces or reloads the current one autoplays only when this is true.
     var wantsPlayback: Bool { isPlaybackRequested && currentSource?.isPausedByPlayer != true }
     private var currentSource: StreamSource?
+    private let sourceFactory: (Stream) -> StreamSource
 
     var volume: Float = 1.0 {
         didSet {
@@ -25,8 +26,9 @@ final class StreamPlayer {
 
     var state: PlayerState { currentSource?.state ?? .stopped }
 
-    init(initialStream: Stream) {
+    init(initialStream: Stream, sourceFactory: @escaping (Stream) -> StreamSource = StreamPlayer.makeSource) {
         self.currentStream = initialStream
+        self.sourceFactory = sourceFactory
         rebuildSource(for: initialStream)
     }
 
@@ -41,10 +43,8 @@ final class StreamPlayer {
         case .stopped, .offline:
             isPlaybackRequested = true
             currentSource?.play()
-        case .loading: break
-        case .playing:
-            isPlaybackRequested = false
-            currentSource?.stop()
+        case .loading, .playing:
+            stop()
         }
     }
 
@@ -87,18 +87,21 @@ final class StreamPlayer {
     private func rebuildSource(for stream: Stream) {
         currentSource?.onStateChange = nil
         currentSource?.dispose()
-        let source: StreamSource
-        switch stream.type {
-        case let .youtubeLive(videoId, channelLiveUrl, liveFallback):
-            source = YouTubeStreamSource(videoId: videoId, channelLiveUrl: channelLiveUrl, liveFallback: liveFallback)
-        case let .directAudio(url):
-            source = DirectAudioStreamSource(url: url)
-        }
+        let source = sourceFactory(stream)
         source.volume = Settings.clampedVolume(volume)
         source.onStateChange = { [weak self] newState in
             self?.onStateChange?(newState)
         }
         currentSource = source
+    }
+
+    private static func makeSource(for stream: Stream) -> StreamSource {
+        switch stream.type {
+        case let .youtubeLive(videoId, channelLiveUrl, liveFallback):
+            return YouTubeStreamSource(videoId: videoId, channelLiveUrl: channelLiveUrl, liveFallback: liveFallback)
+        case let .directAudio(url):
+            return DirectAudioStreamSource(url: url)
+        }
     }
 }
 

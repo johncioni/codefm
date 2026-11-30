@@ -7,12 +7,14 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
     private static let bufferingHangTimeout: TimeInterval = 15
 
     private let url: URL
+    private let makePlayer: (AVPlayerItem) -> AVPlayer
+    private let makeDataTask: (URLRequest, @escaping (Data?, URLResponse?, Error?) -> Void) -> StreamDataTask
 
     private var player: AVPlayer?
     private var playerItem: AVPlayerItem?
     private var timeControlObservation: NSKeyValueObservation?
     private var statusObservation: NSKeyValueObservation?
-    private var resolveTask: URLSessionDataTask?
+    private var resolveTask: StreamDataTask?
     private var resolveGeneration = 0
     private var bufferTimer: Timer?
     private var isDisposed = false
@@ -27,15 +29,23 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
         didSet { player?.volume = Settings.clampedVolume(volume) }
     }
 
-    init(url: URL) {
+    init(url: URL, makePlayer: @escaping (AVPlayerItem) -> AVPlayer = { AVPlayer(playerItem: $0) },
+         makeDataTask: @escaping (URLRequest, @escaping (Data?, URLResponse?, Error?) -> Void) -> StreamDataTask = {
+             URLSession.shared.dataTask(with: $0, completionHandler: $1)
+         }) {
         self.url = url
+        self.makePlayer = makePlayer
+        self.makeDataTask = makeDataTask
         super.init()
     }
 
     deinit { dispose() }
 
     func play() {
+        guard !isDisposed else { return }
+        endAttempt()
         state = .loading
+        startBufferTimer()
         if isPlaylistURL(url) {
             resolveAndPlay()
         } else {
@@ -44,18 +54,21 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
     }
 
     func stop() {
-        // Cancel any in-flight playlist resolve; otherwise its completion
-        // handler builds a fresh AVPlayer and resumes playback after stop.
-        resolveGeneration += 1
-        resolveTask?.cancel()
-        resolveTask = nil
-        player?.pause()
-        cancelBufferTimer()
+        endAttempt()
         state = .stopped
     }
 
     func dispose() {
         isDisposed = true
+        endAttempt()
+    }
+
+    private func goOffline() {
+        endAttempt()
+        state = .offline
+    }
+
+    private func endAttempt() {
         resolveGeneration += 1
         resolveTask?.cancel()
         resolveTask = nil
@@ -64,9 +77,11 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
         timeControlObservation = nil
         statusObservation = nil
         cancelBufferTimer()
-        player?.pause()
+        let oldPlayer = player
         player = nil
         playerItem = nil
+        oldPlayer?.pause()
+        oldPlayer?.replaceCurrentItem(with: nil)
     }
 
     // MARK: - Playlist resolution
@@ -82,7 +97,7 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
         resolveTask?.cancel()
         var request = URLRequest(url: url)
         request.timeoutInterval = 5
-        let task = URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+        let task = makeDataTask(request) { [weak self] data, _, error in
             guard let self else { return }
 
             if let error {
@@ -91,7 +106,7 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !self.isDisposed, self.resolveGeneration == generation else { return }
                     self.resolveTask = nil
-                    self.state = .offline
+                    self.goOffline()
                 }
                 return
             }
@@ -104,7 +119,7 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !self.isDisposed, self.resolveGeneration == generation else { return }
                     self.resolveTask = nil
-                    self.state = .offline
+                    self.goOffline()
                 }
                 return
             }
@@ -124,28 +139,32 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
     private func startPlayback(with url: URL) {
         // Belt-and-suspenders: if stop() ran while the resolve completion was
         // already dispatched to main, don't construct a new AVPlayer.
-        guard !isDisposed, state != .stopped else { return }
+        guard !isDisposed, state == .loading else { return }
         let item = AVPlayerItem(url: url)
-        let player = AVPlayer(playerItem: item)
+        let player = makePlayer(item)
         player.volume = Settings.clampedVolume(volume)
         self.player = player
         self.playerItem = item
 
         timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
-            DispatchQueue.main.async { self?.handleTimeControlChange(player.timeControlStatus) }
+            DispatchQueue.main.async { self?.handleTimeControlChange(player.timeControlStatus, from: player) }
         }
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             DispatchQueue.main.async {
-                if item.status == .failed {
-                    self?.state = .offline
-                }
+                self?.handleItemStatusChange(item.status, from: item)
             }
         }
 
         player.play()
     }
 
-    private func handleTimeControlChange(_ status: AVPlayer.TimeControlStatus) {
+    func handleItemStatusChange(_ status: AVPlayerItem.Status, from item: AVPlayerItem) {
+        guard !isDisposed, playerItem === item else { return }
+        if status == .failed { goOffline() }
+    }
+
+    func handleTimeControlChange(_ status: AVPlayer.TimeControlStatus, from player: AVPlayer) {
+        guard !isDisposed, self.player === player else { return }
         switch status {
         case .playing:
             cancelBufferTimer()
@@ -162,11 +181,15 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
 
     private func startBufferTimer() {
         cancelBufferTimer()
-        bufferTimer = Timer.scheduledTimer(withTimeInterval: Self.bufferingHangTimeout, repeats: false) { [weak self] _ in
-            guard let self else { return }
-            self.bufferTimer = nil
-            if self.state == .loading { self.state = .offline }
+        bufferTimer = Timer.scheduledTimer(withTimeInterval: Self.bufferingHangTimeout, repeats: false) { [weak self] timer in
+            guard self?.bufferTimer === timer else { return }
+            self?.bufferingTimedOut()
         }
+    }
+
+    func bufferingTimedOut() {
+        cancelBufferTimer()
+        if state == .loading { goOffline() }
     }
 
     private func cancelBufferTimer() {

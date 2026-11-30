@@ -1,5 +1,13 @@
 import Foundation
 
+/// The cancellable network boundary used while resolving a playlist.
+protocol StreamDataTask {
+    func resume()
+    func cancel()
+}
+
+extension URLSessionDataTask: StreamDataTask {}
+
 /// Abstracts a single playable audio source. Implementations own all transport state
 /// for one stream; `StreamPlayer` instantiates a new source whenever the user switches
 /// stream and disposes the old one.
