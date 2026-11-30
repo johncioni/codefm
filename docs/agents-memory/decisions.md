@@ -7,7 +7,7 @@ Newest first. Format and rules: `README.md` in this directory.
 Panel rows are native AppKit controls, labelled on their cells, and Tab follows
 the system Keyboard Navigation setting. Status-item mouse clicks go through a
 local monitor that classifies by event type; keyboard and VoiceOver open the
-panel via the "Show Code FM controls" action and activate the app. PR TBD.
+panel via the "Show Code FM controls" action and activate the app. PR #83.
 
 ## 2026-11-30 Ship the zip that build-app.sh writes
 
