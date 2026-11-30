@@ -16,7 +16,7 @@ final class DirectAudioStreamSource: NSObject, StreamSource {
     private var statusObservation: NSKeyValueObservation?
     private var resolveTask: StreamDataTask?
     private var resolveGeneration = 0
-    private var bufferTimer: Timer?
+    private(set) var bufferTimer: Timer?
     private var isDisposed = false
 
     var onStateChange: ((PlayerState) -> Void)?

@@ -4,6 +4,23 @@ import XCTest
 
 final class DirectAudioStreamSourceTests: XCTestCase {
     @MainActor
+    func test_playArmsStartDeadlineBeforeAnyTransportCallback() async throws {
+        var players: [SilentAVPlayer] = []
+        let source = makeSource { players.append($0) }
+        defer { source.dispose() }
+        XCTAssertNil(source.bufferTimer)
+        source.play()
+        let deadline = try XCTUnwrap(source.bufferTimer)
+        XCTAssertTrue(deadline.isValid)
+        deadline.fire()
+        XCTAssertEqual(source.state, .offline)
+        XCTAssertNil(source.bufferTimer)
+        XCTAssertFalse(deadline.isValid)
+        XCTAssertEqual(players[0].pauseCount, 1)
+        XCTAssertNil(players[0].currentItem)
+    }
+
+    @MainActor
     func test_timeoutReleasesTransportAndRejectsLateEventsEvenAfterRetry() async {
         var players: [SilentAVPlayer] = []
         let source = makeSource { players.append($0) }

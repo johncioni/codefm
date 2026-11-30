@@ -17,6 +17,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     private var webView: WKWebView?
     private var playerWindow: NSWindow?
     private var isPlayerReady = false
+    private var isIframeAPIReady = false
     private var isPlayRequested = false
     private var shouldPlayWhenReady = false
     private var loadFailed = false
@@ -25,7 +26,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     private(set) var isPausedByPlayer = false
     private var playbackTimer: Timer?
     private var bufferTimer: Timer?
-    private var apiTimer: Timer?
+    private(set) var apiTimer: Timer?
     private var isDisposed = false
 
     var volume: Float = 1.0 {
@@ -58,6 +59,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         fallbackGate.reset()
         didRebuildAfterProcessExit = false
         isPlayRequested = true
+        cancelAPITimer()
         isPausedByPlayer = false
         if webView != nil && loadFailed { teardownWebView() }
         shouldPlayWhenReady = true
@@ -73,6 +75,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         shouldPlayWhenReady = false
         cancelPlaybackTimer()
         cancelBufferTimer()
+        startAPITimer()
         evaluatePlayerScript("window.CodeFMPlayer && window.CodeFMPlayer.stop();")
         state = .stopped
     }
@@ -140,6 +143,12 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         playerWindow = window
 
         webView.loadHTMLString(playerHTML(), baseURL: URL(string: Self.playerOrigin))
+        startAPITimer()
+    }
+
+    private func startAPITimer() {
+        cancelAPITimer()
+        guard !isPlayRequested, !isIframeAPIReady, !loadFailed, webView != nil else { return }
         apiTimer = Timer.scheduledTimer(withTimeInterval: Self.playbackStartTimeout, repeats: false) { [weak self] timer in
             guard self?.apiTimer === timer else { return }
             self?.iframeAPITimedOut()
@@ -147,8 +156,13 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     }
 
     func iframeAPITimedOut() {
-        apiTimer?.invalidate()
-        apiTimer = nil
+        // Playback has its own deadline, measured from the user's play request.
+        guard !isPlayRequested else { return }
+        handleIframeAPILoadFailure()
+    }
+
+    private func handleIframeAPILoadFailure() {
+        cancelAPITimer()
         loadFailed = true
         if isPlayRequested && (state == .loading || state == .playing) { handleLoadFailure() }
     }
@@ -266,12 +280,12 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
 
     private func cancelBufferTimer() { bufferTimer?.invalidate(); bufferTimer = nil }
     private func cancelPlaybackTimer() { playbackTimer?.invalidate(); playbackTimer = nil }
+    private func cancelAPITimer() { apiTimer?.invalidate(); apiTimer = nil }
 
     private func teardownWebView() {
         cancelPlaybackTimer()
         cancelBufferTimer()
-        apiTimer?.invalidate()
-        apiTimer = nil
+        cancelAPITimer()
         evaluatePlayerScript("window.CodeFMPlayer && window.CodeFMPlayer.stop();")
         webView?.stopLoading()
         webView?.navigationDelegate = nil
@@ -281,6 +295,7 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         webView = nil
         playerWindow = nil
         isPlayerReady = false
+        isIframeAPIReady = false
         loadFailed = false
     }
 
@@ -305,14 +320,14 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         guard let type = message["type"] as? String else { return }
         switch type {
         case "apiReady":
-            apiTimer?.invalidate()
-            apiTimer = nil
+            isIframeAPIReady = true
+            cancelAPITimer()
         case "apiLoadFailed":
-            iframeAPITimedOut()
+            handleIframeAPILoadFailure()
         case "ready":
             guard state != .offline else { return }
-            apiTimer?.invalidate()
-            apiTimer = nil
+            isIframeAPIReady = true
+            cancelAPITimer()
             isPlayerReady = true
             loadFailed = false
             sendVolumeToPlayer()

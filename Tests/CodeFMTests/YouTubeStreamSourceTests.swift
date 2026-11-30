@@ -5,6 +5,64 @@ import XCTest
 
 final class YouTubeStreamSourceTests: XCTestCase {
     @MainActor
+    func test_prefetchArmsAPIDeadlineAndReadyMessagesDisarmIt() async throws {
+        for message in ["apiReady", "ready"] {
+            var views: [SilentWebView] = []
+            let source = makeSource { views.append($0) }
+            defer { source.dispose() }
+            XCTAssertNil(source.apiTimer)
+            source.prefetch()
+            let deadline = try XCTUnwrap(source.apiTimer)
+            XCTAssertTrue(deadline.isValid)
+            source.handlePlayerMessage(["type": message], from: views[0])
+            XCTAssertNil(source.apiTimer)
+            XCTAssertFalse(deadline.isValid)
+            XCTAssertEqual(source.state, .stopped)
+            source.play()
+            source.stop()
+            XCTAssertNil(source.apiTimer)
+        }
+    }
+
+    @MainActor
+    func test_prefetchDeadlineCannotExpireLaterPlayAttempt() async throws {
+        var views: [SilentWebView] = []
+        let source = makeSource { views.append($0) }
+        defer { source.dispose() }
+        source.prefetch()
+        let prefetchDeadline = try XCTUnwrap(source.apiTimer)
+        source.play()
+        XCTAssertNil(source.apiTimer)
+        XCTAssertFalse(prefetchDeadline.isValid)
+        prefetchDeadline.fire()
+        source.iframeAPITimedOut()
+        XCTAssertEqual(source.state, .loading)
+        XCTAssertNotNil(views[0].window)
+        source.handlePlayerMessage(["type": "ready"], from: views[0])
+        source.handlePlayerMessage(["type": "state", "state": "playing"], from: views[0])
+        XCTAssertEqual(source.state, .playing)
+        XCTAssertEqual(views.count, 1)
+    }
+
+    @MainActor
+    func test_playBuildsViewWithOnlyItsOwnDeadlineAndScriptErrorStillFailsImmediately() async {
+        for scriptError in [false, true] {
+            var views: [SilentWebView] = []
+            let source = makeSource { views.append($0) }
+            source.play()
+            XCTAssertNil(source.apiTimer)
+            if scriptError {
+                source.handlePlayerMessage(["type": "apiLoadFailed"], from: views[0])
+            } else {
+                source.playbackTimedOut()
+            }
+            XCTAssertEqual(source.state, .offline)
+            XCTAssertNil(views[0].window)
+            source.dispose()
+        }
+    }
+
+    @MainActor
     func test_startTimeoutDropsTransportAndRejectsOldEventsAfterRetry() async {
         var views: [SilentWebView] = []
         let source = makeSource { views.append($0) }
@@ -76,14 +134,17 @@ final class YouTubeStreamSourceTests: XCTestCase {
     }
 
     @MainActor
-    func test_prefetchWithNoAPIReadyCallbackExpiresSilently() async {
+    func test_prefetchWithNoAPIReadyCallbackExpiresSilently() async throws {
         var views: [SilentWebView] = []
         let source = makeSource { views.append($0) }
         defer { source.dispose() }
         var states: [PlayerState] = []
         source.onStateChange = { states.append($0) }
         source.prefetch()
-        source.iframeAPITimedOut()
+        let deadline = try XCTUnwrap(source.apiTimer)
+        deadline.fire()
+        XCTAssertFalse(deadline.isValid)
+        XCTAssertNil(source.apiTimer)
         XCTAssertEqual(source.state, .stopped)
         XCTAssertEqual(states, [])
         source.play()
@@ -175,7 +236,7 @@ final class YouTubeStreamSourceTests: XCTestCase {
     }
 
     @MainActor
-    func test_stopDuringAPILoadKeepsFailureDetectionSilentAndRebuildsOnPlay() async {
+    func test_stopDuringAPILoadKeepsFailureDetectionSilentAndRebuildsOnPlay() async throws {
         for scriptError in [false, true] {
             var views: [SilentWebView] = []
             let source = makeSource { views.append($0) }
@@ -184,11 +245,15 @@ final class YouTubeStreamSourceTests: XCTestCase {
             source.play()
             source.stop()
             XCTAssertNotNil(views[0].window)
+            let deadline = try XCTUnwrap(source.apiTimer)
+            XCTAssertTrue(deadline.isValid)
             if scriptError {
                 source.handlePlayerMessage(["type": "apiLoadFailed"], from: views[0])
             } else {
-                source.iframeAPITimedOut()
+                deadline.fire()
             }
+            XCTAssertFalse(deadline.isValid)
+            XCTAssertNil(source.apiTimer)
             XCTAssertEqual(source.state, .stopped)
             XCTAssertEqual(states, [.loading, .stopped])
             source.play()
