@@ -221,7 +221,7 @@ final class StreamHealthRecoveryTests: XCTestCase {
         monitor.markUnavailable("youtube")
         monitor.recheck(youtube(fallback: true))
         loader.complete(0, status: nil)
-        loader.complete(1, status: 200, body: #"{"status":"OK","isLive":true}"#)
+        loader.complete(1, status: 200, body: #"{"playabilityStatus":{"status":"OK"},"isLive":true}"#)
         XCTAssertEqual(monitor.unavailableIds, [])
     }
 
@@ -234,11 +234,67 @@ final class StreamHealthRecoveryTests: XCTestCase {
         XCTAssertEqual(loader.requests.count, 1)
         XCTAssertEqual(monitor.unavailableIds, [])
         monitor.recheck(stream)
-        loader.complete(1, status: 200, body: #"{"status":"OK","isLive":false}"#)
+        loader.complete(1, status: 200, body: #"{"playabilityStatus":{"status":"OK"},"isLive":false}"#)
         XCTAssertEqual(monitor.unavailableIds, ["youtube"])
         monitor.recheck(stream)
-        loader.complete(2, status: 200, body: #"{"status":"OK","isLiveContent":true}"#)
+        loader.complete(2, status: 200, body: #"{"playabilityStatus":{"status":"OK"},"isLiveContent":true}"#)
         XCTAssertEqual(monitor.unavailableIds, [])
+    }
+
+    func test_loginRequiredPreservesHealthUnlessFallbackProvesLive() {
+        let login = #"{"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you’re not a bot"}}"#
+        let ended = #"{"playabilityStatus":{"status":"ERROR"}}"#
+        let live = #"{"playabilityStatus":{"status":"OK"},"isLive":true}"#
+        for initiallyUnavailable in [false, true] {
+            for pages in [[login], [login, ended], [ended, login], [login, live]] {
+                let loader = HealthRequestLoader()
+                let monitor = StreamHealthMonitor(loadRequest: loader.load)
+                if initiallyUnavailable { monitor.markUnavailable("youtube") }
+                monitor.recheck(youtube(fallback: pages.count == 2))
+                for (index, page) in pages.enumerated() { loader.complete(index, status: 200, body: page) }
+                let recovered = pages.last == live
+                XCTAssertEqual(monitor.unavailableIds, initiallyUnavailable && !recovered ? ["youtube"] : [])
+                XCTAssertEqual(monitor.noAnswerIds, recovered ? [] : ["youtube"])
+            }
+        }
+    }
+
+    func test_consentOrBotPagePreservesHealthForWatchAndLiveFallback() {
+        let blockedPage = "<html><title>Before you continue to YouTube</title><body>Accept cookies</body></html>"
+        let ended = #"{"playabilityStatus":{"status":"ERROR"}}"#
+        for initiallyUnavailable in [false, true] {
+            for pages in [[blockedPage], [blockedPage, ended], [ended, blockedPage], [blockedPage, blockedPage]] {
+                let loader = HealthRequestLoader()
+                let monitor = StreamHealthMonitor(loadRequest: loader.load)
+                if initiallyUnavailable { monitor.markUnavailable("youtube") }
+                monitor.recheck(youtube(fallback: pages.count == 2))
+                for (index, page) in pages.enumerated() { loader.complete(index, status: 200, body: page) }
+                XCTAssertEqual(monitor.unavailableIds, initiallyUnavailable ? ["youtube"] : [])
+                XCTAssertEqual(monitor.noAnswerIds, ["youtube"])
+            }
+        }
+    }
+
+    func test_directAudioSupportsEveryPlaybackFormat() {
+        let fixtures: [(String, String, [String: String])] = [
+            ("radio.pls", "[playlist]\nFile1=https://example.com/live", [:]),
+            ("radio.m3u", "https://example.com/live\n", [:]),
+            ("radio.m3u8", "#EXTM3U\n#EXT-X-TARGETDURATION:10\nsegment.ts", [:]),
+            ("live", "", ["Content-Type": "audio/mpeg"]),
+            ("live.ogg", "", ["Content-Type": "application/ogg"]),
+            ("live", "", ["icy-metaint": "16000"])
+        ]
+        for (path, body, headers) in fixtures {
+            let stream = audio("station", url: "https://example.com/\(path)")
+            let monitor = StreamHealthMonitor(loadRequest: { request, done in
+                done(Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200,
+                     httpVersion: nil, headerFields: headers), nil)
+            })
+            monitor.markUnavailable(stream.id)
+            monitor.recheck(stream)
+            XCTAssertEqual(monitor.unavailableIds, [], path)
+            XCTAssertEqual(monitor.noAnswerIds, [], path)
+        }
     }
 
     private func catalog(_ streams: [CodeFM.Stream]) -> StreamCatalog {

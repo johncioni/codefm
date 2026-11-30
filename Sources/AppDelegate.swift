@@ -4,13 +4,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusBarController: StatusBarController?
     private var streamPlayer: StreamPlayer?
     private var connectivityMonitor: ConnectivityMonitor?
+    private var catalogRefreshScheduler: CatalogRefreshScheduler?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Settings.shared.registerDefaults()
 
-        let catalog = StreamCatalog.loadAtLaunch { [weak self] refreshed in
-            self?.statusBarController?.applyUpdatedCatalog(refreshed)
-            StreamHealthMonitor.shared.checkUpdatedCatalog(refreshed)
+        catalogRefreshScheduler = CatalogRefreshScheduler { [weak self] refreshed, trigger in
+            self?.applyCatalog(refreshed, trigger: trigger)
+        }
+        let catalog = StreamCatalog.loadAtLaunch { [weak self] refreshed, result in
+            self?.catalogRefreshScheduler?.launchRefreshCompleted(result)
+            self?.applyCatalog(refreshed, trigger: .launch)
         }
         StreamHealthMonitor.shared.checkAll(catalog: catalog)
 
@@ -28,6 +32,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             catalog: catalog,
             isLaunchStreamProvisional: Settings.shared.defaultStreamId == DefaultStreamResolver.randomSentinel
         )
+        controller.onStationOffline = { [weak self] in
+            self?.catalogRefreshScheduler?.stationWentOffline()
+        }
         statusBarController = controller
         connectivityMonitor = ConnectivityMonitor()
 
@@ -40,6 +47,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Settings.shared.globalHotkeyEnabled {
             controller.registerCurrentHotkey()
         }
+    }
+
+    private func applyCatalog(_ catalog: StreamCatalog, trigger: CatalogRefreshTrigger) {
+        statusBarController?.applyUpdatedCatalog(catalog, trigger: trigger)
+        StreamHealthMonitor.shared.checkUpdatedCatalog(catalog)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
