@@ -71,7 +71,9 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
         isPlayRequested = false
         isPausedByPlayer = false
         shouldPlayWhenReady = false
-        teardownWebView()
+        cancelPlaybackTimer()
+        cancelBufferTimer()
+        evaluatePlayerScript("window.CodeFMPlayer && window.CodeFMPlayer.stop();")
         state = .stopped
     }
 
@@ -329,7 +331,10 @@ final class YouTubeStreamSource: NSObject, StreamSource, WKNavigationDelegate, W
     private func updateState(named stateName: String) {
         switch stateName {
         case "playing":
-            guard isPlayRequested else { return }
+            guard isPlayRequested else {
+                evaluatePlayerScript("window.CodeFMPlayer && window.CodeFMPlayer.stop();")
+                return
+            }
             cancelPlaybackTimer()
             cancelBufferTimer()
             loadFailed = false

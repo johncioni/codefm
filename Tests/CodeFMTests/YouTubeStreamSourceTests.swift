@@ -144,17 +144,60 @@ final class YouTubeStreamSourceTests: XCTestCase {
     }
 
     @MainActor
-    func test_stopRejectsOldReadyAndPlaybackMessages() async {
-        var views: [SilentWebView] = []
-        let source = makeSource { views.append($0) }
-        defer { source.dispose() }
-        source.play()
-        source.stop()
-        source.handlePlayerMessage(["type": "ready"], from: views[0])
-        source.handlePlayerMessage(["type": "state", "state": "playing"], from: views[0])
-        XCTAssertEqual(source.state, .stopped)
-        XCTAssertFalse(views[0].scripts.contains("window.CodeFMPlayer && window.CodeFMPlayer.play();"))
-        XCTAssertNil(views[0].window)
+    func test_stopKeepsViewAndSilencesLatePlaybackBeforeReusingIt() async {
+        for readyBeforeStop in [false, true] {
+            var views: [SilentWebView] = []
+            let source = makeSource { views.append($0) }
+            var states: [PlayerState] = []
+            source.onStateChange = { states.append($0) }
+            source.play()
+            let view = views[0]
+            if readyBeforeStop { source.handlePlayerMessage(["type": "ready"], from: view) }
+            source.stop()
+            XCTAssertNotNil(view.window)
+            XCTAssertEqual(view.stopLoadingCount, 0)
+            XCTAssertEqual(view.scripts.filter { $0 == "window.CodeFMPlayer && window.CodeFMPlayer.stop();" }.count, 1)
+            if !readyBeforeStop { source.handlePlayerMessage(["type": "ready"], from: view) }
+            source.handlePlayerMessage(["type": "state", "state": "playing"], from: view)
+            source.handlePlayerMessage(["type": "state", "state": "loading"], from: view)
+            XCTAssertEqual(source.state, .stopped)
+            XCTAssertEqual(states, [.loading, .stopped])
+            XCTAssertEqual(view.scripts.filter { $0 == "window.CodeFMPlayer && window.CodeFMPlayer.stop();" }.count, 2)
+            XCTAssertEqual(view.scripts.filter { $0 == "window.CodeFMPlayer && window.CodeFMPlayer.play();" }.count, readyBeforeStop ? 1 : 0)
+            source.play()
+            XCTAssertEqual(views.count, 1)
+            XCTAssertEqual(source.state, .loading)
+            XCTAssertEqual(view.scripts.last, "window.CodeFMPlayer && window.CodeFMPlayer.play();")
+            source.handlePlayerMessage(["type": "state", "state": "playing"], from: view)
+            XCTAssertEqual(states, [.loading, .stopped, .loading, .playing])
+            source.dispose()
+        }
+    }
+
+    @MainActor
+    func test_stopDuringAPILoadKeepsFailureDetectionSilentAndRebuildsOnPlay() async {
+        for scriptError in [false, true] {
+            var views: [SilentWebView] = []
+            let source = makeSource { views.append($0) }
+            var states: [PlayerState] = []
+            source.onStateChange = { states.append($0) }
+            source.play()
+            source.stop()
+            XCTAssertNotNil(views[0].window)
+            if scriptError {
+                source.handlePlayerMessage(["type": "apiLoadFailed"], from: views[0])
+            } else {
+                source.iframeAPITimedOut()
+            }
+            XCTAssertEqual(source.state, .stopped)
+            XCTAssertEqual(states, [.loading, .stopped])
+            source.play()
+            XCTAssertEqual(views.count, 2)
+            XCTAssertNil(views[0].window)
+            source.handlePlayerMessage(["type": "ready"], from: views[1])
+            XCTAssertEqual(views[1].scripts.last, "window.CodeFMPlayer && window.CodeFMPlayer.play();")
+            source.dispose()
+        }
     }
 
     @MainActor
