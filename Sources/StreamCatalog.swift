@@ -70,7 +70,7 @@ extension StreamCatalog {
             do {
                 return try JSONDecoder().decode(Stream.self, from: rawValue)
             } catch {
-                logger.warning("Skipping malformed stream entry: \(error.localizedDescription)")
+                logger.warning("Skipping malformed stream entry: \(error.localizedDescription, privacy: .public)")
                 return nil
             }
         }
@@ -84,13 +84,13 @@ extension StreamCatalog {
         )
     }
 
-    /// Cache location: ~/Library/Application Support/Code FM/streams.json
+    /// Sandboxed cache directory:
+    /// ~/Library/Containers/com.johncioni.codefm/Data/Library/Application Support/Code FM/
     static var cacheURL: URL {
         let appSupport = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask
         ).first!
         let dir = appSupport.appendingPathComponent("Code FM", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("streams.json")
     }
 
@@ -180,7 +180,10 @@ extension StreamCatalog {
                 DispatchQueue.main.async { done(.answered(nil)) }
                 return
             }
-            try? data.write(to: cacheURL)
+            try? FileManager.default.createDirectory(
+                at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try? data.write(to: cacheURL, options: .atomic)
             DispatchQueue.main.async { done(.answered(catalog)) }
         }
     }

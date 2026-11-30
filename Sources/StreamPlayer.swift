@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 
 /// Coordinator that owns the currently-selected `Stream` and its concrete `StreamSource`.
