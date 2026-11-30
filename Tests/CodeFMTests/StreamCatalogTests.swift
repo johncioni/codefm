@@ -119,3 +119,174 @@ final class StreamCatalogTests: XCTestCase {
         XCTAssertEqual(catalog.streams.first?.id, "a")
     }
 }
+
+extension StreamCatalogTests {
+    private func entry(id: String = "good", type: String = "direct_audio") -> [String: Any] {
+        ["id": id, "displayName": id, "subgenre": "lofi", "type": type,
+         "url": "https://example.com/radio.pls", "videoId": "jfKfPfyJRdk",
+         "channelLiveUrl": "https://www.youtube.com/@station/live",
+         "attribution": ["artist": "Artist", "website": "https://example.com"],
+         "description": "Radio", "providerLabel": "Radio"]
+    }
+
+    private func catalogData(_ entries: [[String: Any]], version: Int = 1) throws -> Data {
+        try JSONSerialization.data(withJSONObject: [
+            "schemaVersion": version, "defaultStreamId": "good", "streams": entries
+        ])
+    }
+
+    func test_rejectsEmptyCatalog() throws {
+        XCTAssertThrowsError(try StreamCatalog.decode(from: catalogData([]))) {
+            XCTAssertEqual($0 as? StreamCatalog.ValidationError, .noUsableStreams)
+        }
+    }
+
+    func test_rejectsAllMalformedCatalog() throws {
+        XCTAssertThrowsError(try StreamCatalog.decode(from: catalogData([["id": "broken"]]))) {
+            XCTAssertEqual($0 as? StreamCatalog.ValidationError, .noUsableStreams)
+        }
+    }
+
+    func test_rejectsUnsupportedSchemaVersion() throws {
+        XCTAssertThrowsError(try StreamCatalog.decode(from: catalogData([entry()], version: 2))) {
+            XCTAssertEqual($0 as? StreamCatalog.ValidationError, .unsupportedSchemaVersion(2))
+        }
+    }
+
+    func test_invalidVideoIdsDropOnlyTheirEntry() throws {
+        for videoId in ["", "short", "jfKfPfyJRdkx", "jfKfPfyJRdk\n", "abcdefghij'", "ébcdefghijk"] {
+            var bad = entry(id: "bad", type: "youtube_live")
+            bad["videoId"] = videoId
+            let catalog = try StreamCatalog.decode(from: catalogData([bad, entry()]))
+            XCTAssertEqual(catalog.streams.map(\.id), ["good"], videoId)
+        }
+    }
+
+    func test_nonHTTPSURLsDropOnlyTheirEntry() throws {
+        for scheme in ["http", "file", "javascript", "custom"] {
+            for field in ["url", "channelLiveUrl", "website"] {
+                var bad = entry(id: "bad", type: field == "channelLiveUrl" ? "youtube_live" : "direct_audio")
+                if field == "website" {
+                    bad["attribution"] = ["artist": "Artist", "website": "\(scheme)://example.com"]
+                } else {
+                    bad[field] = "\(scheme)://example.com/radio.pls"
+                }
+                let catalog = try StreamCatalog.decode(from: catalogData([bad, entry()]))
+                XCTAssertEqual(catalog.streams.map(\.id), ["good"], "\(scheme) \(field)")
+            }
+        }
+    }
+
+    func test_shippedCatalogIsStrictlyValid() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("Resources/streams.json"))
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let entries = try XCTUnwrap(raw["streams"] as? [[String: Any]])
+        let catalog = try StreamCatalog.decode(from: data)
+        XCTAssertEqual(catalog.streams.count, entries.count)
+        XCTAssertFalse(catalog.streams.isEmpty)
+        XCTAssertEqual(Set(catalog.streams.map(\.id)).count, entries.count)
+        XCTAssertNotNil(catalog.stream(withId: catalog.defaultStreamId))
+        XCTAssertEqual(try StreamCatalog.loadBundled(), catalog)
+        for stream in catalog.streams {
+            XCTAssertEqual(stream.attribution.website.scheme?.lowercased(), "https")
+            switch stream.type {
+            case let .youtubeLive(videoId, channelURL, _):
+                XCTAssertEqual(videoId.count, 11)
+                XCTAssertNotNil(videoId.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression))
+                XCTAssertEqual(channelURL.scheme?.lowercased(), "https")
+            case let .directAudio(url):
+                XCTAssertEqual(url.scheme?.lowercased(), "https")
+                XCTAssertEqual(url.pathExtension, "pls")
+            }
+        }
+    }
+}
+
+extension StreamCatalogTests {
+    private func withCache(_ body: (URL) throws -> Void) throws {
+        // XCTest's per-user temporary directory is outside the worker sandbox.
+        let directory = URL(fileURLWithPath: "/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try body(directory.appendingPathComponent("streams.json"))
+    }
+
+    private func response(_ data: Data, status: Int = 200) -> StreamCatalog.Fetch {
+        { request, done in
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)
+            done(data, response)
+        }
+    }
+
+    private func rejectedCatalogs() throws -> [Data] {
+        try [catalogData([]), catalogData([["id": "broken"]]), catalogData([entry()], version: 2)]
+    }
+
+    func test_rejectedCachesFallBackToBundleAndFailedRefreshKeepsIt() throws {
+        let bundled = try StreamCatalog.loadBundled()
+        for data in try rejectedCatalogs() {
+            try withCache { cacheURL in
+                try data.write(to: cacheURL)
+                try FileManager.default.setAttributes([.modificationDate: Date.distantFuture], ofItemAtPath: cacheURL.path)
+                let refreshed = expectation(description: "failed refresh retains bundle")
+                let catalog = StreamCatalog.loadAtLaunch(cacheURL: cacheURL, fetch: response(data)) { updated in
+                    XCTAssertEqual(updated.streams.map(\.id), bundled.streams.map(\.id))
+                    refreshed.fulfill()
+                }
+                XCTAssertEqual(catalog.streams.map(\.id), bundled.streams.map(\.id))
+                wait(for: [refreshed], timeout: 2)
+            }
+        }
+    }
+
+    func test_rejectedRefreshReportsFailureWithoutOverwritingCache() throws {
+        let original = try catalogData([entry()])
+        for data in try rejectedCatalogs() {
+            try withCache { cacheURL in
+                try original.write(to: cacheURL)
+                let refreshed = expectation(description: "rejected refresh")
+                StreamCatalog.refreshRemoteInBackground(cacheURL: cacheURL, fetch: response(data)) { updated in
+                    XCTAssertNil(updated)
+                    refreshed.fulfill()
+                }
+                wait(for: [refreshed], timeout: 2)
+                XCTAssertEqual(try Data(contentsOf: cacheURL), original)
+                try FileManager.default.removeItem(at: cacheURL)
+                let uncached = expectation(description: "rejected refresh creates no cache")
+                StreamCatalog.refreshRemoteInBackground(cacheURL: cacheURL, fetch: response(data)) { updated in
+                    XCTAssertNil(updated)
+                    uncached.fulfill()
+                }
+                wait(for: [uncached], timeout: 2)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: cacheURL.path))
+            }
+        }
+    }
+
+    func test_validRefreshCachesResponseAndNextLaunchUsesIt() throws {
+        let data = try catalogData([entry()])
+        try withCache { cacheURL in
+            let refreshed = expectation(description: "valid refresh")
+            StreamCatalog.refreshRemoteInBackground(cacheURL: cacheURL, fetch: response(data)) { updated in
+                XCTAssertEqual(updated?.streams.map(\.id), ["good"])
+                refreshed.fulfill()
+            }
+            wait(for: [refreshed], timeout: 2)
+            XCTAssertEqual(try Data(contentsOf: cacheURL), data)
+            try FileManager.default.setAttributes([.modificationDate: Date.distantFuture], ofItemAtPath: cacheURL.path)
+            let retained = expectation(description: "failed refresh retains cache")
+            let catalog = StreamCatalog.loadAtLaunch(cacheURL: cacheURL, fetch: response(data, status: 500)) { updated in
+                XCTAssertEqual(updated.streams.map(\.id), ["good"])
+                retained.fulfill()
+            }
+            XCTAssertEqual(catalog.streams.map(\.id), ["good"])
+            XCTAssertEqual(DefaultStreamResolver.resolve(catalog: catalog, userDefaultId: "missing").id, "good")
+            XCTAssertEqual(DefaultStreamResolver.resolve(catalog: catalog, userDefaultId: "random").id, "good")
+            XCTAssertEqual(RandomPicker.pick(from: catalog).id, "good")
+            XCTAssertNil(RandomPicker.pick(from: catalog, excluding: ["good"]))
+            wait(for: [retained], timeout: 2)
+        }
+    }
+}

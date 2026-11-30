@@ -61,6 +61,7 @@ extension Stream: Decodable {
         self.displayName = try c.decode(String.self, forKey: .displayName)
         self.subgenre = try c.decode(Subgenre.self, forKey: .subgenre)
         self.attribution = try c.decode(Attribution.self, forKey: .attribution)
+        try Self.requireHTTPS(attribution.website, forKey: .attribution, in: c)
         self.description = try c.decode(String.self, forKey: .description)
         self.providerLabel = try c.decode(String.self, forKey: .providerLabel)
 
@@ -68,16 +69,34 @@ extension Stream: Decodable {
         switch typeStr {
         case "youtube_live":
             let videoId = try c.decode(String.self, forKey: .videoId)
+            guard videoId.utf8.count == 11,
+                  videoId.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .videoId, in: c, debugDescription: "Invalid YouTube video ID"
+                )
+            }
             let channelLiveUrl = try c.decode(URL.self, forKey: .channelLiveUrl)
+            try Self.requireHTTPS(channelLiveUrl, forKey: .channelLiveUrl, in: c)
             let liveFallback = try c.decodeIfPresent(Bool.self, forKey: .liveFallback) ?? true
             self.type = .youtubeLive(videoId: videoId, channelLiveUrl: channelLiveUrl, liveFallback: liveFallback)
         case "direct_audio":
             let url = try c.decode(URL.self, forKey: .url)
+            try Self.requireHTTPS(url, forKey: .url, in: c)
             self.type = .directAudio(url: url)
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .type, in: c,
                 debugDescription: "Unknown stream type '\(typeStr)'"
+            )
+        }
+    }
+
+    private static func requireHTTPS(
+        _ url: URL, forKey key: CodingKeys, in container: KeyedDecodingContainer<CodingKeys>
+    ) throws {
+        guard url.scheme?.lowercased() == "https" else {
+            throw DecodingError.dataCorruptedError(
+                forKey: key, in: container, debugDescription: "Catalog URLs must use HTTPS"
             )
         }
     }
